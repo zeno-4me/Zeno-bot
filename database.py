@@ -264,10 +264,106 @@ SHORTCUT_DEFAULT = {
     "channel_mode": "all", "channels": [], "role_mode": "all", "roles": [],
 }
 
-SETTINGS_TTL = 60     # ثانية
-AUTORESP_TTL = 120
-ALIAS_TTL = 120
-PANEL_TTL = 600
+# كل الكاشات تُمسح تلقائياً عند أي تعديل، فالمدة الطويلة آمنة وتخلي الداتابيز تنام بين الرفعات.
+# (قبل كانت 60 ثانية = استعلام كل دقيقة حتى بدون نشاط، وهذا يمنع Neon من النوم)
+SETTINGS_TTL = 1800   # ثانية
+AUTORESP_TTL = 1800
+ALIAS_TTL = 1800
+PANEL_TTL = 1800
+
+# كل كم ثانية يرفع الكاش للداتابيز (يستخدمه cogs/dbcache.py)
+FLUSH_INTERVAL_MINUTES = 15
+# إذا فشل الاتصال بالقاعدة الأساسية، كم ثانية ننتظر قبل ما نجربها مرة ثانية
+PRIMARY_RETRY_SECONDS = 300
+
+
+# ═══════════════════════ تحويل تلقائي بين قاعدتين (أساسية + احتياطية) ═══════════════════════
+class _FailoverAcquire:
+    """بديل لـ pool.acquire() يشتغل مع async with زي الأصلي."""
+    def __init__(self, fp):
+        self._fp = fp
+        self._pool = None
+        self._conn = None
+
+    async def __aenter__(self):
+        self._pool, self._conn = await self._fp._acquire_conn()
+        return self._conn
+
+    async def __aexit__(self, exc_type, exc, tb):
+        try:
+            await self._pool.release(self._conn)
+        finally:
+            self._pool = self._conn = None
+
+
+class FailoverPool:
+    """يجرب القاعدة الأساسية أول، وإذا فشل الاتصال ينتقل للاحتياطية تلقائياً.
+    بعد PRIMARY_RETRY_SECONDS يرجع يجرب الأساسية. نفس واجهة asyncpg.Pool في الجزء اللي يستخدمه البوت (acquire)."""
+
+    def __init__(self, urls, on_ready=None, **pool_kwargs):
+        self.urls = list(urls)
+        self.on_ready = on_ready          # async fn(pool): تنفذ مرة وحدة لكل قاعدة (إنشاء الجداول)
+        self.kwargs = pool_kwargs
+        self._pools = {}
+        self._down_until = {}
+        self._lock = None
+        self.active = 0
+
+    @property
+    def active_name(self) -> str:
+        return "الأساسية" if self.active == 0 else "الاحتياطية"
+
+    def acquire(self):
+        return _FailoverAcquire(self)
+
+    async def _get_pool(self, i):
+        if i in self._pools:
+            return self._pools[i]
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if i in self._pools:
+                return self._pools[i]
+            pool = await asyncpg.create_pool(self.urls[i], **self.kwargs)
+            try:
+                if self.on_ready:
+                    await self.on_ready(pool)
+            except Exception:
+                await pool.close()
+                raise
+            self._pools[i] = pool
+            return pool
+
+    async def _acquire_conn(self):
+        now = time.time()
+        order = [i for i, u in enumerate(self.urls) if u]
+        # القواعد اللي فشلت قريباً تروح آخر الطابور (بس تبقى كخيار أخير)
+        order.sort(key=lambda i: (self._down_until.get(i, 0) > now, i))
+        last_err = None
+        for i in order:
+            try:
+                pool = await self._get_pool(i)
+                conn = await pool.acquire()
+            except Exception as e:
+                last_err = e
+                self._down_until[i] = time.time() + PRIMARY_RETRY_SECONDS
+                print(f"⚠️ تعذر الاتصال بالقاعدة {'الأساسية' if i == 0 else 'الاحتياطية'}: {type(e).__name__}: {e}")
+                continue
+            self._down_until.pop(i, None)
+            if self.active != i:
+                self.active = i
+                print(f"🔁 البوت الحين يستخدم القاعدة {self.active_name}")
+            return pool, conn
+        raise last_err or RuntimeError("ما فيه رابط قاعدة بيانات")
+
+    async def close(self):
+        for pool in list(self._pools.values()):
+            try:
+                await pool.close()
+            except Exception:
+                pass
+        self._pools.clear()
+
 
 
 class Database:
@@ -281,6 +377,12 @@ class Database:
         self._alias_cache = {}
         self._panel_cache = {}
         self._shortcut_cache = {}
+        # كاش الخبرة والنشاط: يتجمع بالذاكرة ويُرفع للداتابيز كل FLUSH_INTERVAL_MINUTES (أو بأمر /flush)
+        self.backup_url = os.getenv("DATABASE_URL_BACKUP")
+        self._ucache = {}        # (guild, user) -> صف user_levels بالذاكرة
+        self._udirty = set()     # المفاتيح اللي تغيرت وتحتاج رفع
+        self._act_buf = {}       # (guild, user, type) -> [المجموع, وقت أول حدث]
+        self._flush_lock = None
 
     async def connect(self):
         if self.pool:
@@ -293,8 +395,16 @@ class Database:
             self.db_url = self.db_url or os.getenv("DATABASE_URL")
             if not self.db_url:
                 raise ValueError("DATABASE_URL environment variable is missing!")
-            self.pool = await asyncpg.create_pool(self.db_url, min_size=1, max_size=10, command_timeout=30)
-            await self._create_tables()
+            self.backup_url = self.backup_url or os.getenv("DATABASE_URL_BACKUP")
+            self.pool = FailoverPool(
+                [self.db_url, self.backup_url],
+                on_ready=self._create_tables,
+                min_size=1, max_size=10, command_timeout=30, timeout=15,
+                max_inactive_connection_lifetime=120,   # يقفل الاتصالات الخاملة عشان ما تبقى ميتة بعد نوم Neon
+            )
+            # تأكد إن وحدة على الأقل شغالة (إذا الاثنتين طايحتين يرمي خطأ)
+            async with self.pool.acquire():
+                pass
 
     async def _ensure_connection(self):
         if not self.pool:
@@ -303,8 +413,8 @@ class Database:
     async def init_db(self):
         await self.connect()
 
-    async def _create_tables(self):
-        async with self.pool.acquire() as conn:
+    async def _create_tables(self, pool=None):
+        async with (pool or self.pool).acquire() as conn:
             await conn.execute("""
                 CREATE TABLE IF NOT EXISTS guild_settings (
                     guild_id BIGINT PRIMARY KEY,
@@ -911,66 +1021,122 @@ class Database:
             row = await conn.fetchrow(q, guild_id, user_id)
         return row
 
-    async def get_user_data(self, guild_id: int, user_id: int):
+    # ───────────── كاش الخبرة (يُرفع للداتابيز كل 15 دقيقة أو بأمر /flush) ─────────────
+    async def _load_user(self, guild_id: int, user_id: int) -> dict:
+        """يرجع صف المستخدم من الكاش، وإذا ما هو موجود يقرأه من الداتابيز مرة وحدة."""
+        key = (guild_id, user_id)
+        hit = self._ucache.get(key)
+        if hit is not None:
+            return hit
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
-            return await self._user_row(conn, guild_id, user_id)
+            row = await self._user_row(conn, guild_id, user_id)
+        # setdefault: لو اثنين حمّلوا نفس العضو بنفس الوقت، نبقي على اللي انحفظ أول
+        return self._ucache.setdefault(key, dict(row))
+
+    async def get_user_data(self, guild_id: int, user_id: int):
+        return dict(await self._load_user(guild_id, user_id))
 
     async def set_user_xp_level(self, guild_id: int, user_id: int, text_xp: int, text_lvl: int):
-        await self._ensure_connection()
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                UPDATE user_levels SET text_xp = $1, text_level = $2 WHERE guild_id = $3 AND user_id = $4
-            """, text_xp, text_lvl, guild_id, user_id)
+        d = await self._load_user(guild_id, user_id)
+        d['text_xp'], d['text_level'] = text_xp, text_lvl
+        self._udirty.add((guild_id, user_id))
+        await self.flush()   # أمر إداري: يُكتب فوراً
 
     async def add_text_xp(self, guild_id: int, user_id: int, xp_amount: int, base: int = 100):
-        """يضيف خبرة كتابية. يرجع (ارتفع اللفل الأساسي؟, اللفل الأساسي الجديد, القديم)."""
-        await self._ensure_connection()
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                data = await self._user_row(conn, guild_id, user_id, lock=True)
-                new_text = max(0, data['text_xp'] + xp_amount)
-                old_total = data['text_xp'] + data['voice_xp']
-                new_total = new_text + data['voice_xp']
-                old_main, new_main = level_from_xp(old_total, base), level_from_xp(new_total, base)
-                await conn.execute("""
-                    UPDATE user_levels SET text_xp = $1, text_level = $2, last_msg_timestamp = $3
-                    WHERE guild_id = $4 AND user_id = $5
-                """, new_text, level_from_xp(new_text, base), time.time(), guild_id, user_id)
+        """يضيف خبرة كتابية بالذاكرة. يرجع (ارتفع اللفل الأساسي؟, اللفل الأساسي الجديد, القديم)."""
+        d = await self._load_user(guild_id, user_id)
+        new_text = max(0, d['text_xp'] + xp_amount)
+        old_total = d['text_xp'] + d['voice_xp']
+        new_total = new_text + d['voice_xp']
+        old_main, new_main = level_from_xp(old_total, base), level_from_xp(new_total, base)
+        d['text_xp'] = new_text
+        d['text_level'] = level_from_xp(new_text, base)
+        d['last_msg_timestamp'] = time.time()
+        self._udirty.add((guild_id, user_id))
         return new_main > old_main, new_main, old_main
 
     async def add_voice_xp(self, guild_id: int, user_id: int, xp_amount: int, time_add: int, base: int = 100):
-        """يضيف خبرة صوتية. يرجع (ارتفع اللفل الأساسي؟, اللفل الأساسي الجديد, القديم)."""
-        await self._ensure_connection()
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                data = await self._user_row(conn, guild_id, user_id, lock=True)
-                new_voice = max(0, data['voice_xp'] + xp_amount)
-                total_time = data['voice_time_seconds'] + time_add
-                old_total = data['text_xp'] + data['voice_xp']
-                new_total = data['text_xp'] + new_voice
-                old_main, new_main = level_from_xp(old_total, base), level_from_xp(new_total, base)
-                await conn.execute("""
-                    UPDATE user_levels SET voice_xp = $1, voice_level = $2, voice_time_seconds = $3
-                    WHERE guild_id = $4 AND user_id = $5
-                """, new_voice, level_from_xp(new_voice, base), total_time, guild_id, user_id)
+        """يضيف خبرة صوتية بالذاكرة. يرجع (ارتفع اللفل الأساسي؟, اللفل الأساسي الجديد, القديم)."""
+        d = await self._load_user(guild_id, user_id)
+        new_voice = max(0, d['voice_xp'] + xp_amount)
+        old_total = d['text_xp'] + d['voice_xp']
+        new_total = d['text_xp'] + new_voice
+        old_main, new_main = level_from_xp(old_total, base), level_from_xp(new_total, base)
+        d['voice_xp'] = new_voice
+        d['voice_level'] = level_from_xp(new_voice, base)
+        d['voice_time_seconds'] = d['voice_time_seconds'] + time_add
+        self._udirty.add((guild_id, user_id))
         return new_main > old_main, new_main, old_main
 
     async def set_user_xp(self, guild_id: int, user_id: int, text_xp: int = None, voice_xp: int = None, base: int = 100):
-        await self._ensure_connection()
-        async with self.pool.acquire() as conn:
-            async with conn.transaction():
-                data = await self._user_row(conn, guild_id, user_id, lock=True)
-                t = data['text_xp'] if text_xp is None else max(0, text_xp)
-                v = data['voice_xp'] if voice_xp is None else max(0, voice_xp)
-                await conn.execute("""
-                    UPDATE user_levels SET text_xp = $1, text_level = $2, voice_xp = $3, voice_level = $4
-                    WHERE guild_id = $5 AND user_id = $6
-                """, t, level_from_xp(t, base), v, level_from_xp(v, base), guild_id, user_id)
+        d = await self._load_user(guild_id, user_id)
+        t = d['text_xp'] if text_xp is None else max(0, text_xp)
+        v = d['voice_xp'] if voice_xp is None else max(0, voice_xp)
+        d['text_xp'], d['text_level'] = t, level_from_xp(t, base)
+        d['voice_xp'], d['voice_level'] = v, level_from_xp(v, base)
+        self._udirty.add((guild_id, user_id))
+        await self.flush()   # أمر إداري: يُكتب فوراً
         return level_from_xp(t + v, base)
+
+    async def flush(self) -> dict:
+        """يرفع كل الخبرة والنشاط المتجمع للداتابيز في عملية وحدة.
+        إذا ما فيه شي جديد ما يلمس الداتابيز أبداً (فتبقى نايمة). إذا فشل الرفع تبقى البيانات بالذاكرة وتنرفع بالمحاولة الجاية."""
+        if not self._udirty and not self._act_buf:
+            return {"users": 0, "activity": 0, "db": getattr(self.pool, "active_name", "—")}
+        if self._flush_lock is None:
+            self._flush_lock = asyncio.Lock()
+        async with self._flush_lock:
+            # لقطة: كل تعديل يجي بعدها يرجع يتعلّم كـ dirty ويُرفع بالدورة الجاية
+            dirty = list(self._udirty)
+            self._udirty.clear()
+            acts, self._act_buf = self._act_buf, {}
+            user_rows = []
+            for (gid, uid) in dirty:
+                d = self._ucache.get((gid, uid))
+                if d is not None:
+                    user_rows.append((gid, uid, d['text_xp'], d['text_level'], d['voice_xp'], d['voice_level'],
+                                      d['voice_time_seconds'], d['last_msg_timestamp']))
+            act_rows = [(gid, uid, typ, amt, ts) for (gid, uid, typ), (amt, ts) in acts.items()]
+            try:
+                await self._ensure_connection()
+                async with self.pool.acquire() as conn:
+                    async with conn.transaction():
+                        if user_rows:
+                            await conn.executemany("""
+                                INSERT INTO user_levels (guild_id, user_id, text_xp, text_level, voice_xp, voice_level,
+                                                         voice_time_seconds, last_msg_timestamp)
+                                VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+                                ON CONFLICT (guild_id, user_id) DO UPDATE SET
+                                    text_xp = EXCLUDED.text_xp, text_level = EXCLUDED.text_level,
+                                    voice_xp = EXCLUDED.voice_xp, voice_level = EXCLUDED.voice_level,
+                                    voice_time_seconds = EXCLUDED.voice_time_seconds,
+                                    last_msg_timestamp = EXCLUDED.last_msg_timestamp
+                            """, user_rows)
+                        if act_rows:
+                            await conn.executemany("""
+                                INSERT INTO activity_log (guild_id, user_id, activity_type, amount, timestamp)
+                                VALUES ($1, $2, $3, $4, $5)
+                            """, act_rows)
+            except Exception:
+                # رجّع كل شي مكانه عشان ما يضيع، وانتظر المحاولة الجاية
+                self._udirty.update(dirty)
+                for k, (amt, ts) in acts.items():
+                    cur = self._act_buf.get(k)
+                    if cur:
+                        cur[0] += amt
+                        cur[1] = min(cur[1], ts)
+                    else:
+                        self._act_buf[k] = [amt, ts]
+                raise
+            # تنظيف: لو الكاش كبر كثير نشيل الصفوف المرفوعة (تنقرأ من جديد عند الحاجة)
+            if len(self._ucache) > 50000:
+                self._ucache = {k: v for k, v in self._ucache.items() if k in self._udirty}
+            return {"users": len(user_rows), "activity": len(act_rows), "db": self.pool.active_name}
 
     async def get_user_rank(self, guild_id: int, user_id: int):
         """(المركز, إجمالي المرتبين) حسب مجموع الخبرة."""
+        await self.flush()
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await self._user_row(conn, guild_id, user_id)
@@ -1179,14 +1345,16 @@ class Database:
             return await conn.fetch("SELECT button_label, role_id FROM button_roles WHERE guild_id = $1", guild_id)
 
     async def log_activity(self, guild_id: int, user_id: int, activity_type: str, amount: int = 1):
-        await self._ensure_connection()
-        async with self.pool.acquire() as conn:
-            await conn.execute("""
-                INSERT INTO activity_log (guild_id, user_id, activity_type, amount, timestamp)
-                VALUES ($1, $2, $3, $4, $5)
-            """, guild_id, user_id, activity_type, amount, time.time())
+        """يتجمع بالذاكرة (صف واحد لكل عضو ونوع نشاط بكل دورة رفع) ويُكتب مع flush()."""
+        key = (guild_id, user_id, activity_type)
+        cur = self._act_buf.get(key)
+        if cur:
+            cur[0] += amount
+        else:
+            self._act_buf[key] = [amount, time.time()]
 
     async def get_timeframe_stats(self, guild_id: int, user_id: int, timeframe: str):
+        await self.flush()
         await self._ensure_connection()
         now = time.time()
         if timeframe == "today":
@@ -1225,6 +1393,7 @@ class Database:
         return stats
 
     async def get_top_levels(self, guild_id: int, limit: int = 10, offset: int = 0, order: str = "main"):
+        await self.flush()
         await self._ensure_connection()
         expr = {"main": "(text_xp + voice_xp)", "text": "text_xp", "voice": "voice_xp"}.get(order, "(text_xp + voice_xp)")
         async with self.pool.acquire() as conn:
@@ -1237,6 +1406,7 @@ class Database:
             """, guild_id, limit, offset)
 
     async def count_top_levels(self, guild_id: int, order: str = "main") -> int:
+        await self.flush()
         await self._ensure_connection()
         expr = {"main": "(text_xp + voice_xp)", "text": "text_xp", "voice": "voice_xp"}.get(order, "(text_xp + voice_xp)")
         async with self.pool.acquire() as conn:

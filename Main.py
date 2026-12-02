@@ -29,7 +29,22 @@ intents.voice_states = True
 intents.guilds = True
 
 class ZenoBot(commands.Bot):
+    async def _graceful_close(self):
+        # Render يرسل SIGTERM قبل ما يطفي البوت للتحديث: نرفع الكاش أول
+        try:
+            await db.flush()
+        except Exception as e:
+            print(f"⚠️ فشل الرفع قبل الإغلاق: {e}")
+        await self.close()
+
     async def setup_hook(self):
+        try:
+            import signal
+            asyncio.get_running_loop().add_signal_handler(
+                signal.SIGTERM, lambda: asyncio.create_task(self._graceful_close()))
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass  # ويندوز أو بيئة ما تدعم الإشارات
+
         if hasattr(db, 'init_db'):
             try:
                 if asyncio.iscoroutinefunction(db.init_db):
