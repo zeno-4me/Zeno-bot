@@ -1,9 +1,14 @@
+import random
+import re
 import time
 from typing import Optional
 import discord
 from discord import app_commands
 from discord.ext import commands
 from database import db, reply, level_progress, create_progress_bar, parse_hex
+
+MAX_CREDITS = 1_000_000_000_000
+
 
 class Economy(commands.Cog):
     def __init__(self, bot):
@@ -40,7 +45,7 @@ class Economy(commands.Cog):
 
     @app_commands.command(name="daily", description="استلام المكافأة اليومية المجانية من الكريدت")
     async def daily(self, interaction: discord.Interaction):
-        reward = 300
+        reward = random.randint(100, 250)   # مكافأة عشوائية حسب الحظ
         ok, remaining = await db.claim_daily(interaction.guild_id, interaction.user.id, reward, 86400)
         if not ok:
             hours, remainder = divmod(remaining, 3600)
@@ -133,6 +138,50 @@ class Economy(commands.Cog):
             return
         await db.set_title(interaction.guild_id, interaction.user.id, text)
         await reply(interaction, f"✅ تم تحديث لقبك الشخصي إلى: **{text}**")
+
+    # ───────────── الأمر السري للمالك: Zc.Money ─────────────
+    # الاستخدام:  Zc.Money @عضو 5000   (يضبط الرصيد على 5000)
+    #             Zc.Money @عضو +500   (يضيف 500)
+    #             Zc.Money @عضو -500   (يسحب 500)
+    # يقبل منشن أو آيدي العضو. لغير المالك: ما يرد أبداً (سري).
+    @commands.Cog.listener()
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or not message.guild:
+            return
+        content = message.content.strip()
+        if not content.lower().startswith("zc.money"):
+            return
+        if not await self.bot.is_owner(message.author):
+            return
+
+        rest = content[len("zc.money"):].strip()
+        target_id = message.mentions[0].id if message.mentions else None
+        if target_id is None:
+            m = re.search(r"\b(\d{15,21})\b", rest)
+            target_id = int(m.group(1)) if m else None
+        rest = re.sub(r"<@!?\d+>|\b\d{15,21}\b", "", rest).strip().replace(",", "").replace("_", "")
+        m = re.fullmatch(r"([+-]?)(\d{1,13})", rest)
+        usage = "الاستخدام: `Zc.Money @عضو 5000` (ضبط) • `+500` (إضافة) • `-500` (سحب)"
+        if target_id is None or not m:
+            return await message.reply(usage, mention_author=False, delete_after=15)
+
+        sign, num = m.group(1), int(m.group(2))
+        gid = message.guild.id
+        before = (await db.get_economy_data(gid, target_id))["credits"]
+        if sign == "+":
+            new = before + num
+        elif sign == "-":
+            new = before - num
+        else:
+            new = num
+        new = max(0, min(new, MAX_CREDITS))
+        await db.set_credits(gid, target_id, new)
+        await message.channel.send(f"✅ <@{target_id}>: **${before:,}** ← **${new:,}**",
+                                   allowed_mentions=discord.AllowedMentions.none(), delete_after=12)
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
 
 async def setup(bot):
     await bot.add_cog(Economy(bot))

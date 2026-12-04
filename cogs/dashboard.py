@@ -11,12 +11,14 @@ try:
     from cogs.dash_levels import open_levels
     from cogs.dash_shortcuts import open_shortcuts
     from cogs.dash_messages import open_messages
+    from cogs.dash_shop import open_shop
 except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_common import NavView, ModalBase, show, onoff
     from dash_welcome import open_welcome
     from dash_levels import open_levels
     from dash_shortcuts import open_shortcuts
     from dash_messages import open_messages
+    from dash_shop import open_shop
 
 
 def main_embed() -> discord.Embed:
@@ -27,6 +29,7 @@ def main_embed() -> discord.Embed:
                      "⭐ **اللفل والخبرة** — معدلات، تنبيهات، رتب التفاعل، شكل /rank\n"
                      "⚡ **الاختصارات** — ردود تلقائية قابلة للتعديل والحذف\n"
                      "💬 **الرسائل التلقائية** — تنبيهات الحماية والتحذيرات والعقوبات\n"
+                     "🛒 **المتجر** — رتبة المرجع اللي تنشأ تحتها رتب العائلات والكلانات\n"
                      "🛡️ **الحماية** — منع الروابط والدعوات والكلمات + تحويل السوشل\n"
                      "🧰 **عام** — قناة السجلات والرتبة التلقائية\n\n"
                      "📌 *الإمبد والتذاكر وأزرار الرتب من أمر* `/panels`"),
@@ -360,6 +363,7 @@ SECTIONS = [
     ("⭐ اللفل والخبرة", "معدلات، تنبيهات، رتب التفاعل، شكل /rank", "⭐", "levels"),
     ("⚡ الاختصارات", "ردود تلقائية: إضافة وتعديل وحذف", "⚡", "shortcuts"),
     ("💬 الرسائل التلقائية", "تنبيهات الحماية والتحذيرات والعقوبات", "💬", "messages"),
+    ("🛒 المتجر", "رتبة إنشاء رتب العائلات والكلانات والرتب الخاصة", "🛒", "shop"),
     ("🛡️ الحماية والتعديل الآلي", "الروابط والدعوات والكلمات وتحويل السوشل", "🛡️", "automod"),
     ("🧰 عام", "قناة السجلات والرتبة التلقائية", "🧰", "general"),
 ]
@@ -380,6 +384,8 @@ class DashboardSelectMenu(discord.ui.Select):
             await open_shortcuts(interaction, show_main)
         elif sel == "messages":
             await open_messages(interaction, show_main)
+        elif sel == "shop":
+            await open_shop(interaction, show_main)
         elif sel == "automod":
             st = await db.get_guild_settings(interaction.guild_id)
             await edit_reply(interaction, content=None, embed=build_automod_embed(st), view=AutoModSettingsView())
