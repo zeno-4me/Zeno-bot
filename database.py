@@ -377,6 +377,7 @@ class Database:
         self._alias_cache = {}
         self._panel_cache = {}
         self._shortcut_cache = {}
+        self._trigger_cache = {}
         # كاش الخبرة والنشاط: يتجمع بالذاكرة ويُرفع للداتابيز كل FLUSH_INTERVAL_MINUTES (أو بأمر /flush)
         self.backup_url = os.getenv("DATABASE_URL_BACKUP")
         self._ucache = {}        # (guild, user) -> صف user_levels بالذاكرة
@@ -556,6 +557,27 @@ class Database:
                     guild_id BIGINT PRIMARY KEY,
                     last_number INT DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS shop_assets (
+                    id SERIAL PRIMARY KEY,
+                    guild_id BIGINT,
+                    owner_id BIGINT,
+                    slot TEXT,
+                    kind TEXT,
+                    role_id BIGINT,
+                    trigger_text TEXT DEFAULT '',
+                    trigger_reply TEXT DEFAULT '',
+                    edits_used INT DEFAULT 0,
+                    created_at DOUBLE PRECISION DEFAULT 0,
+                    UNIQUE (guild_id, owner_id, slot)
+                );
+
+                CREATE TABLE IF NOT EXISTS shop_members (
+                    guild_id BIGINT,
+                    asset_id INT,
+                    user_id BIGINT,
+                    deputy INT DEFAULT 0
+                );
             """)
 
             alter_queries = [
@@ -576,6 +598,11 @@ class Database:
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS welcome_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS level_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS messages_config TEXT DEFAULT '{}';",
+                "ALTER TABLE economy ALTER COLUMN credits TYPE BIGINT;",
+                "ALTER TABLE shop_members DROP CONSTRAINT IF EXISTS shop_members_pkey;",
+                "ALTER TABLE shop_members ADD COLUMN IF NOT EXISTS deputy INT DEFAULT 0;",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_members ON shop_members (asset_id, user_id);",
+                "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS shop_config TEXT DEFAULT '{}';",
                 "CREATE INDEX IF NOT EXISTS idx_shortcuts_guild ON shortcuts (guild_id);",
                 "CREATE INDEX IF NOT EXISTS idx_activity_lookup ON activity_log (guild_id, user_id, timestamp);",
                 "CREATE INDEX IF NOT EXISTS idx_tickets_lookup ON tickets (guild_id, panel_id, owner_id);"
@@ -639,7 +666,7 @@ class Database:
         except Exception:
             res['link_embed_config'] = {}
 
-        for col in ('welcome_config', 'level_config', 'messages_config'):
+        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config'):
             try:
                 v = res.get(col)
                 res[col] = json.loads(v) if isinstance(v, str) and v else (v if isinstance(v, dict) else {})
@@ -1427,6 +1454,185 @@ class Database:
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             return int(await conn.fetchval("SELECT COUNT(*) FROM economy WHERE guild_id = $1", guild_id) or 0)
+
+    # ═══════════════════════ الاقتصاد: خصم/تعيين + المتجر ═══════════════════════
+    async def spend_credits(self, guild_id: int, user_id: int, amount: int) -> bool:
+        """خصم ذرّي: ينجح فقط إذا الرصيد يكفي."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await self._ensure_economy_row(conn, guild_id, user_id)
+            row = await conn.fetchrow(
+                "UPDATE economy SET credits = credits - $1::bigint "
+                "WHERE guild_id = $2 AND user_id = $3 AND credits >= $1::bigint RETURNING credits",
+                amount, guild_id, user_id)
+            return row is not None
+
+    async def set_credits(self, guild_id: int, user_id: int, value: int) -> int:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(
+                "INSERT INTO economy (guild_id, user_id, credits) VALUES ($1, $2, $3::bigint) "
+                "ON CONFLICT (guild_id, user_id) DO UPDATE SET credits = EXCLUDED.credits RETURNING credits",
+                guild_id, user_id, value)
+
+    async def get_asset(self, guild_id: int, owner_id: int, slot: str):
+        """slot: private | group (العائلة أو الكلان)"""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchrow(
+                "SELECT * FROM shop_assets WHERE guild_id = $1 AND owner_id = $2 AND slot = $3",
+                guild_id, owner_id, slot)
+
+    async def get_asset_by_id(self, guild_id: int, asset_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchrow("SELECT * FROM shop_assets WHERE guild_id = $1 AND id = $2", guild_id, asset_id)
+
+    async def get_invite_groups(self, guild_id: int, user_id: int):
+        """العائلات/الكلانات اللي يقدر العضو يدعو لها: اللي يملكها أو نائب فيها."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetch(
+                "SELECT a.* FROM shop_assets a WHERE a.guild_id = $1 AND a.slot = 'group' AND "
+                "(a.owner_id = $2 OR EXISTS (SELECT 1 FROM shop_members m "
+                "WHERE m.asset_id = a.id AND m.user_id = $2 AND m.deputy = 1)) ORDER BY a.id",
+                guild_id, user_id)
+
+    async def get_member_groups(self, guild_id: int, user_id: int, deputy_only: bool = False):
+        """العائلات/الكلانات اللي العضو منضم لها (مو كمالك). العضو ممكن يكون بأكثر من وحدة."""
+        await self._ensure_connection()
+        extra = " AND m.deputy = 1" if deputy_only else ""
+        async with self.pool.acquire() as conn:
+            return await conn.fetch(
+                "SELECT a.*, m.deputy FROM shop_members m JOIN shop_assets a ON a.id = m.asset_id "
+                f"WHERE m.guild_id = $1 AND m.user_id = $2{extra} ORDER BY a.id", guild_id, user_id)
+
+    async def has_deputy_post(self, guild_id: int, user_id: int) -> bool:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return bool(await conn.fetchval(
+                "SELECT 1 FROM shop_members WHERE guild_id = $1 AND user_id = $2 AND deputy = 1 LIMIT 1",
+                guild_id, user_id))
+
+    async def get_membership(self, asset_id: int, user_id: int):
+        """صف العضوية (فيه deputy) أو None."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchrow("SELECT * FROM shop_members WHERE asset_id = $1 AND user_id = $2",
+                                       asset_id, user_id)
+
+    async def set_deputy(self, asset_id: int, user_id: int, flag: bool):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE shop_members SET deputy = $1 WHERE asset_id = $2 AND user_id = $3",
+                               1 if flag else 0, asset_id, user_id)
+
+    async def get_asset_deputies(self, asset_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return [r['user_id'] for r in await conn.fetch(
+                "SELECT user_id FROM shop_members WHERE asset_id = $1 AND deputy = 1", asset_id)]
+
+    async def get_shop_cfg(self, guild_id: int) -> dict:
+        st = await self.get_guild_settings(guild_id)
+        return deep_merge({"anchor_role_id": 0}, st.get('shop_config') or {})
+
+    async def set_shop_cfg(self, guild_id: int, cfg: dict):
+        await self.update_guild_setting(guild_id, "shop_config", cfg)
+
+    async def create_asset(self, guild_id: int, owner_id: int, slot: str, kind: str, role_id: int):
+        """يرجع الصف، أو None إذا كان يملك واحدة بنفس الخانة أصلاً."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            try:
+                row = await conn.fetchrow(
+                    "INSERT INTO shop_assets (guild_id, owner_id, slot, kind, role_id, created_at) "
+                    "VALUES ($1, $2, $3, $4, $5, $6) RETURNING *",
+                    guild_id, owner_id, slot, kind, role_id, time.time())
+            except asyncpg.UniqueViolationError:
+                return None
+        self._trigger_cache.pop(guild_id, None)
+        return row
+
+    async def set_asset_kind(self, asset_id: int, kind: str):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE shop_assets SET kind = $1 WHERE id = $2", kind, asset_id)
+
+    async def update_asset_edit(self, guild_id: int, asset_id: int, trigger=None, reply_text=None):
+        """يسجل تعديل (يزيد العداد) ويحدّث الاختصار إذا انعطى."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE shop_assets SET edits_used = edits_used + 1 WHERE id = $1", asset_id)
+            if trigger is not None:
+                await conn.execute("UPDATE shop_assets SET trigger_text = $1 WHERE id = $2", trigger, asset_id)
+            if reply_text is not None:
+                await conn.execute("UPDATE shop_assets SET trigger_reply = $1 WHERE id = $2", reply_text, asset_id)
+        self._trigger_cache.pop(guild_id, None)
+
+    async def delete_asset(self, guild_id: int, asset_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("DELETE FROM shop_members WHERE guild_id = $1 AND asset_id = $2", guild_id, asset_id)
+                await conn.execute("DELETE FROM shop_assets WHERE guild_id = $1 AND id = $2", guild_id, asset_id)
+        self._trigger_cache.pop(guild_id, None)
+
+    async def delete_assets_by_role(self, guild_id: int, role_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            ids = [r['id'] for r in await conn.fetch(
+                "SELECT id FROM shop_assets WHERE guild_id = $1 AND role_id = $2", guild_id, role_id)]
+        for i in ids:
+            await self.delete_asset(guild_id, i)
+
+    async def add_asset_member(self, guild_id: int, asset_id: int, user_id: int) -> bool:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            try:
+                await conn.execute("INSERT INTO shop_members (guild_id, asset_id, user_id) VALUES ($1, $2, $3)",
+                                   guild_id, asset_id, user_id)
+                return True
+            except asyncpg.UniqueViolationError:
+                return False
+
+    async def remove_asset_member(self, guild_id: int, user_id: int, asset_id: int = None):
+        """يشيل العضو من عائلة/كلان محدد، أو من كل العائلات إذا asset_id = None."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            if asset_id is None:
+                await conn.execute("DELETE FROM shop_members WHERE guild_id = $1 AND user_id = $2", guild_id, user_id)
+            else:
+                await conn.execute("DELETE FROM shop_members WHERE guild_id = $1 AND user_id = $2 AND asset_id = $3",
+                                   guild_id, user_id, asset_id)
+
+    async def get_asset_members(self, guild_id: int, asset_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return [r['user_id'] for r in await conn.fetch(
+                "SELECT user_id FROM shop_members WHERE guild_id = $1 AND asset_id = $2", guild_id, asset_id)]
+
+    async def get_triggers(self, guild_id: int) -> dict:
+        """{اختصار_بحروف_صغيرة: (رد, asset_id, role_id)} مع كاش."""
+        hit = self._trigger_cache.get(guild_id)
+        if hit and time.time() - hit[0] < ALIAS_TTL:
+            return hit[1]
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch(
+                "SELECT id, role_id, trigger_text, trigger_reply FROM shop_assets "
+                "WHERE guild_id = $1 AND trigger_text <> '' AND trigger_reply <> ''", guild_id)
+        out = {r['trigger_text'].lower(): (r['trigger_reply'], r['id'], r['role_id']) for r in rows}
+        self._trigger_cache[guild_id] = (time.time(), out)
+        return out
+
+    async def trigger_owner(self, guild_id: int, trigger: str):
+        """asset_id اللي ماخذ هذا الاختصار (للتأكد ما يتكرر)."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchval(
+                "SELECT id FROM shop_assets WHERE guild_id = $1 AND lower(trigger_text) = $2", guild_id, trigger.lower())
+
 
 db = Database()
 
