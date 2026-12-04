@@ -1570,6 +1570,12 @@ class Database:
                 await conn.execute("UPDATE shop_assets SET trigger_reply = $1 WHERE id = $2", reply_text, asset_id)
         self._trigger_cache.pop(guild_id, None)
 
+    async def clear_asset_shortcut(self, guild_id: int, asset_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE shop_assets SET trigger_text = '', trigger_reply = '' WHERE id = $1", asset_id)
+        self._trigger_cache.pop(guild_id, None)
+
     async def delete_asset(self, guild_id: int, asset_id: int):
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
