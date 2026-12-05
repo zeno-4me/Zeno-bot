@@ -68,7 +68,13 @@ class ZenoBot(commands.Bot):
                     print(f"فشل تحميل الكوج {filename}: {e}")
                     traceback.print_exc()
 
-bot = ZenoBot(command_prefix="!", intents=intents)
+try:
+    from cogs.admin_core import GuardedTree
+except ImportError:  # لو الكوجز في نفس مجلد المشروع
+    from admin_core import GuardedTree
+
+# max_messages أكبر عشان سجل الرسائل يقدر يعرض نص الرسالة قبل التعديل/الحذف
+bot = ZenoBot(command_prefix="!", intents=intents, tree_cls=GuardedTree, max_messages=10000)
 
 # ───── حارس الـ3 ثواني: إذا ما تم الرد خلال ثانيتين، يسوي defer تلقائياً (يعطيك 15 دقيقة) ─────
 AUTO_DEFER_AFTER = 2.0

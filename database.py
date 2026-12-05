@@ -1,5 +1,6 @@
 import asyncio
 import asyncpg
+import contextvars
 import copy
 import math
 import time
@@ -264,6 +265,25 @@ SHORTCUT_DEFAULT = {
     "channel_mode": "all", "channels": [], "role_mode": "all", "roles": [],
 }
 
+# ─── قسم الإدارة (لوحة التحكم): الرتب الإدارية + تخصيص كل أمر إداري + السجلات ───
+DEFAULT_ADMIN = {
+    "staff_roles": [],          # الرتب الإدارية
+    "senior_roles": [],         # رتب الإدارة العليا (تشمل صلاحيات الرتب الإدارية)
+    "text_enabled": True,       # تشغيل الاختصارات النصية للأوامر (اكتب الكلمة في الشات)
+    "text_prefix": "",          # بادئة اختيارية قبل الاختصار (مثل: !)
+    "commands": {},             # اسم الأمر -> DEFAULT_ADMIN_CMD (المعدّل فقط)
+    "log": {"enabled": False, "category_id": 0, "channels": {}, "disabled": []},
+}
+DEFAULT_ADMIN_CMD = {
+    "enabled": True,
+    "mode": "default",          # default = صلاحية ديسكورد الأصلية | staff | senior | custom (رتب مخصصة فقط)
+    "roles": [],                # رتب إضافية مسموح لها (وفي وضع custom هي الوحيدة)
+    "channels": [],             # قنوات/كاتيجوريات مسموحة (فاضية = كل القنوات)
+    "aliases": [],              # اختصارات نصية (مثل: باند)
+}
+# قيم افتراضية تُدمج مع القديم قبل مقارنة التغييرات (عشان ما تظهر الافتراضيات كأنها تعديل)
+_SETTING_DEFAULTS = {}
+
 # كل الكاشات تُمسح تلقائياً عند أي تعديل، فالمدة الطويلة آمنة وتخلي الداتابيز تنام بين الرفعات.
 # (قبل كانت 60 ثانية = استعلام كل دقيقة حتى بدون نشاط، وهذا يمنع Neon من النوم)
 SETTINGS_TTL = 1800   # ثانية
@@ -366,6 +386,10 @@ class FailoverPool:
 
 
 
+# من الشخص اللي يعدل من اللوحة (يُستخدم في سجل التعديلات)
+current_actor = contextvars.ContextVar("current_actor", default=None)
+
+
 class Database:
     def __init__(self, db_url: str = None):
         self.db_url = db_url or os.getenv("DATABASE_URL")
@@ -378,6 +402,12 @@ class Database:
         self._panel_cache = {}
         self._shortcut_cache = {}
         self._trigger_cache = {}
+        self._admin_cache = {}
+        # خطافات سجل التعديلات (يضبطها كوج auditlog)
+        self.setting_hook = None   # async (guild_id, column, old, new, actor_id)
+        self.note_hook = None      # async (guild_id, title, text, actor_id)
+        self._last_actor = {}      # guild_id -> (user_id, time)
+        self._bg_tasks = set()
         # كاش الخبرة والنشاط: يتجمع بالذاكرة ويُرفع للداتابيز كل FLUSH_INTERVAL_MINUTES (أو بأمر /flush)
         self.backup_url = os.getenv("DATABASE_URL_BACKUP")
         self._ucache = {}        # (guild, user) -> صف user_levels بالذاكرة
@@ -578,6 +608,15 @@ class Database:
                     user_id BIGINT,
                     deputy INT DEFAULT 0
                 );
+
+                CREATE TABLE IF NOT EXISTS shop_shortcuts (
+                    id SERIAL PRIMARY KEY,
+                    guild_id BIGINT,
+                    asset_id INT,
+                    trigger_text TEXT,
+                    trigger_reply TEXT,
+                    created_at DOUBLE PRECISION DEFAULT 0
+                );
             """)
 
             alter_queries = [
@@ -603,7 +642,10 @@ class Database:
                 "ALTER TABLE shop_members ADD COLUMN IF NOT EXISTS deputy INT DEFAULT 0;",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_members ON shop_members (asset_id, user_id);",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS shop_config TEXT DEFAULT '{}';",
+                "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS admin_config TEXT DEFAULT '{}';",
                 "CREATE INDEX IF NOT EXISTS idx_shortcuts_guild ON shortcuts (guild_id);",
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_shortcuts ON shop_shortcuts (guild_id, lower(trigger_text));",
+                "CREATE INDEX IF NOT EXISTS idx_shop_shortcuts_asset ON shop_shortcuts (asset_id);",
                 "CREATE INDEX IF NOT EXISTS idx_activity_lookup ON activity_log (guild_id, user_id, timestamp);",
                 "CREATE INDEX IF NOT EXISTS idx_tickets_lookup ON tickets (guild_id, panel_id, owner_id);"
             ]
@@ -615,6 +657,20 @@ class Database:
                     pass
 
             await self._migrate_shortcuts(conn)
+            await self._migrate_shop_shortcuts(conn)
+
+    async def _migrate_shop_shortcuts(self, conn):
+        """ينقل اختصار الرتبة القديم (عمود واحد بالرتبة) لجدول الاختصارات المتعددة (مرة وحدة فقط)."""
+        try:
+            if await conn.fetchval("SELECT 1 FROM bot_meta WHERE key = 'shop_shortcuts_migrated'"):
+                return
+            await conn.execute(
+                "INSERT INTO shop_shortcuts (guild_id, asset_id, trigger_text, trigger_reply, created_at) "
+                "SELECT guild_id, id, trigger_text, trigger_reply, extract(epoch from now()) FROM shop_assets "
+                "WHERE trigger_text <> '' AND trigger_reply <> '' ON CONFLICT DO NOTHING")
+            await conn.execute("INSERT INTO bot_meta (key) VALUES ('shop_shortcuts_migrated') ON CONFLICT DO NOTHING")
+        except Exception as e:
+            print(f"⚠️ تعذر ترحيل اختصارات الرتب القديمة: {e}")
 
     async def _migrate_shortcuts(self, conn):
         """ترحيل الردود التلقائية + الاختصارات القديمة لنظام الاختصارات الجديد (مرة وحدة فقط)."""
@@ -666,7 +722,7 @@ class Database:
         except Exception:
             res['link_embed_config'] = {}
 
-        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config'):
+        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config', 'admin_config'):
             try:
                 v = res.get(col)
                 res[col] = json.loads(v) if isinstance(v, str) and v else (v if isinstance(v, dict) else {})
@@ -676,14 +732,79 @@ class Database:
         self._settings_cache[guild_id] = (time.time(), res)
         return dict(res)
 
-    async def update_guild_setting(self, guild_id: int, column: str, value):
+    async def update_guild_setting(self, guild_id: int, column: str, value, silent: bool = False):
         await self._ensure_connection()
+        track = bool(self.setting_hook) and not silent
+        old = new_obj = None
+        if track:
+            try:
+                old = copy.deepcopy((await self.get_guild_settings(guild_id)).get(column))
+                dflt = _SETTING_DEFAULTS.get(column)
+                if dflt is not None and isinstance(old, dict):
+                    old = deep_merge(dflt, old)
+                new_obj = copy.deepcopy(value)
+            except Exception:
+                track = False
         if isinstance(value, (list, dict)):
             value = json.dumps(value)
 
         async with self.pool.acquire() as conn:
             await conn.execute(f"UPDATE guild_settings SET {column} = $1 WHERE guild_id = $2", value, guild_id)
         self._settings_cache.pop(guild_id, None)
+        if column == "admin_config":
+            self._admin_cache.pop(guild_id, None)
+        if track and old != new_obj:
+            self._spawn(self.setting_hook(guild_id, column, old, new_obj, self._actor(guild_id)))
+
+    # --- سجل التعديلات: من عدّل؟ ---
+    def mark_actor(self, guild_id: int, user_id: int):
+        """تستدعيها اللوحة عند كل ضغطة، عشان نعرف مين المنفّذ للتعديل."""
+        current_actor.set(user_id)
+        self._last_actor[guild_id] = (user_id, time.time())
+
+    def _actor(self, guild_id: int):
+        a = current_actor.get()
+        if a:
+            return a
+        t = self._last_actor.get(guild_id)
+        return t[0] if t and time.time() - t[1] < 1800 else None
+
+    def _spawn(self, coro):
+        async def _safe():
+            try:
+                await coro
+            except Exception as e:
+                print(f"⚠️ سجل التعديلات: {e}")
+        try:
+            t = asyncio.get_running_loop().create_task(_safe())
+        except RuntimeError:
+            coro.close()
+            return
+        self._bg_tasks.add(t)
+        t.add_done_callback(self._bg_tasks.discard)
+
+    def note(self, guild_id: int, title: str, text: str, actor_id=None):
+        """يسجل حركة للبوت/اللوحة في سجل «لوحة التحكم» (لو السجلات مفعلة)."""
+        if self.note_hook:
+            self._spawn(self.note_hook(guild_id, title, text, actor_id if actor_id is not None else self._actor(guild_id)))
+
+    # --- إعدادات الإدارة ---
+    async def get_admin_cfg_ro(self, guild_id: int) -> dict:
+        """نسخة للقراءة فقط (مخزنة بالكاش) — لا تعدّل عليها."""
+        hit = self._admin_cache.get(guild_id)
+        if hit is not None:
+            return hit
+        st = await self.get_guild_settings(guild_id)
+        cfg = deep_merge(DEFAULT_ADMIN, st.get('admin_config') or {})
+        self._admin_cache[guild_id] = cfg
+        return cfg
+
+    async def get_admin_cfg(self, guild_id: int) -> dict:
+        """نسخة تقدر تعدّل عليها ثم تحفظها بـ set_admin_cfg."""
+        return copy.deepcopy(await self.get_admin_cfg_ro(guild_id))
+
+    async def set_admin_cfg(self, guild_id: int, cfg: dict, silent: bool = False):
+        await self.update_guild_setting(guild_id, "admin_config", cfg, silent=silent)
 
     # --- إعدادات JSON مدموجة مع الافتراضي ---
     async def get_welcome_cfg(self, guild_id: int) -> dict:
@@ -800,6 +921,7 @@ class Database:
             sid = await conn.fetchval("INSERT INTO shortcuts (guild_id, data) VALUES ($1, $2) RETURNING id",
                                       guild_id, json.dumps(payload))
         self._shortcut_cache.pop(guild_id, None)
+        self.note(guild_id, "➕ إضافة اختصار (رد تلقائي)", f"الكلمة: `{str(payload.get('trigger'))[:60]}`")
         return sid
 
     async def update_shortcut(self, guild_id: int, sid: int, data: dict):
@@ -809,12 +931,14 @@ class Database:
             await conn.execute("UPDATE shortcuts SET data = $1 WHERE id = $2 AND guild_id = $3",
                                json.dumps(payload), sid, guild_id)
         self._shortcut_cache.pop(guild_id, None)
+        self.note(guild_id, "✏️ تعديل اختصار (رد تلقائي)", f"الاختصار #{sid}: `{str(payload.get('trigger'))[:60]}`")
 
     async def delete_shortcut(self, guild_id: int, sid: int):
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await conn.execute("DELETE FROM shortcuts WHERE id = $1 AND guild_id = $2", sid, guild_id)
         self._shortcut_cache.pop(guild_id, None)
+        self.note(guild_id, "🗑️ حذف اختصار (رد تلقائي)", f"الاختصار #{sid}")
 
     async def get_link_config(self, guild_id: int) -> dict:
         """إعدادات ميزة تحويل روابط السوشل لفيديو (مدموجة مع القيم الافتراضية)."""
@@ -1028,11 +1152,13 @@ class Database:
                 INSERT INTO level_rewards (guild_id, level, role_id) VALUES ($1, $2, $3)
                 ON CONFLICT (guild_id, level) DO UPDATE SET role_id = EXCLUDED.role_id
             """, guild_id, level, role_id)
+        self.note(guild_id, "🎁 مكافأة لفل", f"لفل **{level}** ← <@&{role_id}>")
 
     async def remove_level_reward(self, guild_id: int, level: int):
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await conn.execute("DELETE FROM level_rewards WHERE guild_id = $1 AND level = $2", guild_id, level)
+        self.note(guild_id, "🗑️ حذف مكافأة لفل", f"لفل **{level}**")
 
     async def get_level_rewards(self, guild_id: int):
         await self._ensure_connection()
@@ -1559,28 +1685,80 @@ class Database:
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE shop_assets SET kind = $1 WHERE id = $2", kind, asset_id)
 
-    async def update_asset_edit(self, guild_id: int, asset_id: int, trigger=None, reply_text=None):
-        """يسجل تعديل (يزيد العداد) ويحدّث الاختصار إذا انعطى."""
+    async def bump_asset_edit(self, asset_id: int):
+        """يسجل تعديل (يزيد عداد التعديلات المدفوعة/المجانية)."""
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE shop_assets SET edits_used = edits_used + 1 WHERE id = $1", asset_id)
-            if trigger is not None:
-                await conn.execute("UPDATE shop_assets SET trigger_text = $1 WHERE id = $2", trigger, asset_id)
-            if reply_text is not None:
-                await conn.execute("UPDATE shop_assets SET trigger_reply = $1 WHERE id = $2", reply_text, asset_id)
-        self._trigger_cache.pop(guild_id, None)
 
-    async def clear_asset_shortcut(self, guild_id: int, asset_id: int):
+    # ───────────── اختصارات الرتب (عدة اختصارات لكل رتبة) ─────────────
+    async def get_asset_shortcuts(self, asset_id: int):
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
-            await conn.execute("UPDATE shop_assets SET trigger_text = '', trigger_reply = '' WHERE id = $1", asset_id)
+            return await conn.fetch("SELECT * FROM shop_shortcuts WHERE asset_id = $1 ORDER BY id", asset_id)
+
+    async def get_asset_shortcut(self, guild_id: int, asset_id: int, sc_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchrow(
+                "SELECT * FROM shop_shortcuts WHERE id = $1 AND guild_id = $2 AND asset_id = $3",
+                sc_id, guild_id, asset_id)
+
+    async def find_shortcut_by_trigger(self, guild_id: int, trigger: str):
+        """الصف اللي ماخذ هذا الاختصار بالسيرفر (للتأكد ما يتكرر)."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchrow(
+                "SELECT * FROM shop_shortcuts WHERE guild_id = $1 AND lower(trigger_text) = $2",
+                guild_id, trigger.lower())
+
+    async def add_asset_shortcut(self, guild_id: int, asset_id: int, trigger: str, reply_text: str, limit: int):
+        """يضيف اختصار. يرجع \"ok\" أو \"limit\" (وصل الحد) أو \"dup\" (مستخدم)."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            try:
+                async with conn.transaction():
+                    await conn.execute("SELECT pg_advisory_xact_lock($1)", asset_id)
+                    n = await conn.fetchval("SELECT count(*) FROM shop_shortcuts WHERE asset_id = $1", asset_id)
+                    if n >= limit:
+                        return "limit"
+                    await conn.execute(
+                        "INSERT INTO shop_shortcuts (guild_id, asset_id, trigger_text, trigger_reply, created_at) "
+                        "VALUES ($1, $2, $3, $4, $5)", guild_id, asset_id, trigger, reply_text, time.time())
+            except asyncpg.UniqueViolationError:
+                return "dup"
         self._trigger_cache.pop(guild_id, None)
+        return "ok"
+
+    async def update_asset_shortcut(self, guild_id: int, asset_id: int, sc_id: int, trigger: str, reply_text: str):
+        """يعدل اختصار. يرجع \"ok\" أو \"dup\" أو \"missing\"."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            try:
+                got = await conn.fetchval(
+                    "UPDATE shop_shortcuts SET trigger_text = $1, trigger_reply = $2 "
+                    "WHERE id = $3 AND guild_id = $4 AND asset_id = $5 RETURNING id",
+                    trigger, reply_text, sc_id, guild_id, asset_id)
+            except asyncpg.UniqueViolationError:
+                return "dup"
+        self._trigger_cache.pop(guild_id, None)
+        return "ok" if got else "missing"
+
+    async def delete_asset_shortcut(self, guild_id: int, asset_id: int, sc_id: int) -> bool:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            got = await conn.fetchval(
+                "DELETE FROM shop_shortcuts WHERE id = $1 AND guild_id = $2 AND asset_id = $3 RETURNING id",
+                sc_id, guild_id, asset_id)
+        self._trigger_cache.pop(guild_id, None)
+        return bool(got)
 
     async def delete_asset(self, guild_id: int, asset_id: int):
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             async with conn.transaction():
                 await conn.execute("DELETE FROM shop_members WHERE guild_id = $1 AND asset_id = $2", guild_id, asset_id)
+                await conn.execute("DELETE FROM shop_shortcuts WHERE guild_id = $1 AND asset_id = $2", guild_id, asset_id)
                 await conn.execute("DELETE FROM shop_assets WHERE guild_id = $1 AND id = $2", guild_id, asset_id)
         self._trigger_cache.pop(guild_id, None)
 
@@ -1626,19 +1804,17 @@ class Database:
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT id, role_id, trigger_text, trigger_reply FROM shop_assets "
-                "WHERE guild_id = $1 AND trigger_text <> '' AND trigger_reply <> ''", guild_id)
-        out = {r['trigger_text'].lower(): (r['trigger_reply'], r['id'], r['role_id']) for r in rows}
+                "SELECT s.trigger_text, s.trigger_reply, s.asset_id, a.role_id FROM shop_shortcuts s "
+                "JOIN shop_assets a ON a.id = s.asset_id WHERE s.guild_id = $1", guild_id)
+        out = {r['trigger_text'].lower(): (r['trigger_reply'], r['asset_id'], r['role_id']) for r in rows}
         self._trigger_cache[guild_id] = (time.time(), out)
         return out
 
-    async def trigger_owner(self, guild_id: int, trigger: str):
-        """asset_id اللي ماخذ هذا الاختصار (للتأكد ما يتكرر)."""
-        await self._ensure_connection()
-        async with self.pool.acquire() as conn:
-            return await conn.fetchval(
-                "SELECT id FROM shop_assets WHERE guild_id = $1 AND lower(trigger_text) = $2", guild_id, trigger.lower())
 
+_SETTING_DEFAULTS.update({
+    "welcome_config": DEFAULT_WELCOME, "level_config": DEFAULT_LEVEL, "admin_config": DEFAULT_ADMIN,
+    "shop_config": {"anchor_role_id": 0}, "link_embed_config": DEFAULT_LINK_CONFIG,
+})
 
 db = Database()
 
