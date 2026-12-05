@@ -1,0 +1,10 @@
+discord.py
+aiohttp
+moviepy==1.0.3
+imageio-ffmpeg
+flask
+gunicorn
+psycopg2-binary
+asyncpg
+yt-dlp
+Pillow
