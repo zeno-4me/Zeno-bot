@@ -1,0 +1,375 @@
+"""
+نواة الألعاب المشتركة (ملف مساعد، ما يضيف أوامر):
+  • القفل: لعبة وحدة من كل نوع بالروم + اللاعب ما يكون بأكثر من لعبة بنفس الوقت.
+  • الاقتصاد: رسوم دخول وجوائز بعملة البوت. وضع الفعاليات = دخول مجاني + الجوائز ×3.
+  • نقاط اللعب: تنحسب في كل لعبة (تخزين فقط حالياً، الاستخدام لاحقاً).
+  • اللوبي: رسالة انضمام موحدة لكل الألعاب الجماعية.
+  • الوقت: يظهر بخانتين (0.00) ويقاس من توقيتات ديسكورد نفسها (مو من توقيت البوت).
+"""
+import asyncio
+import time
+import traceback
+from typing import Awaitable, Callable, Dict, Optional, Tuple, Union
+
+import discord
+
+from database import db
+
+EVENT_MULT = 3                 # مضاعف الجوائز في الفعاليات
+SESSION_MAX_AGE = 20 * 60      # أي لعبة عالقة أكثر من كذا ينفك قفلها تلقائياً
+POINTS_PLAY = 5                # نقاط اللعب: مجرد المشاركة
+POINTS_WIN = 15                # + الفوز
+POINTS_FAST = 5                # + لعبة سرعة بوقت أقل من FAST_LIMIT
+FAST_LIMIT = 1.0               # ثانية
+
+
+# ═══════════════════════════ الجلسات والقفل ═══════════════════════════
+class Session:
+    def __init__(self, guild_id: int, channel_id: int, key: str, title: str, starter_id: int, event: bool):
+        self.guild_id, self.channel_id, self.key, self.title = guild_id, channel_id, key, title
+        self.starter_id = starter_id
+        self.event = event
+        self.players: Dict[int, discord.Member] = {}
+        self.entry_paid: Dict[int, int] = {}      # كم دفع كل لاعب (للاسترجاع)
+        self.created = time.time()
+        self.released = False
+        self.settled = False                      # انصرفت الجوائز/الاسترجاع؟
+
+
+_sessions: Dict[Tuple[int, int, str], Session] = {}
+_busy: Dict[Tuple[int, int], Session] = {}
+
+
+def release(session: Optional[Session]):
+    """يفك القفل عن اللعبة وكل لاعبيها (آمن لو انندهى أكثر من مرة)."""
+    if session is None or session.released:
+        return
+    session.released = True
+    _sessions.pop((session.guild_id, session.channel_id, session.key), None)
+    for uid in list(_busy):
+        if _busy[uid] is session:
+            _busy.pop(uid, None)
+
+
+def _purge():
+    now = time.time()
+    for s in list(_sessions.values()):
+        if now - s.created > SESSION_MAX_AGE:
+            release(s)
+
+
+def start_check(guild_id: int, channel_id: int, key: str, title: str, user_id: int) -> Optional[str]:
+    _purge()
+    if (guild_id, channel_id, key) in _sessions:
+        return f"❌ فيه لعبة **{title}** شغالة في هذا الروم، انتظر لين تخلص."
+    busy = _busy.get((guild_id, user_id))
+    if busy:
+        return f"❌ أنت داخل لعبة **{busy.title}** حالياً، لازم تخلصها أول."
+    return None
+
+
+async def open_session(member: discord.Member, channel_id: int, key: str, title: str):
+    """يفتح جلسة ويضيف اللي بدأها كلاعب. يرجع (session, None) أو (None, رسالة_خطأ)."""
+    err = start_check(member.guild.id, channel_id, key, title, member.id)
+    if err:
+        return None, err
+    s = Session(member.guild.id, channel_id, key, title, member.id, await is_event(member.guild.id))
+    _sessions[(s.guild_id, s.channel_id, s.key)] = s
+    add_player(s, member)
+    return s, None
+
+
+def join_check(session: Session, user_id: int) -> Optional[str]:
+    if session.released:
+        return "❌ هذي اللعبة انتهت."
+    if user_id in session.players:
+        return "ℹ️ أنت منضم بالفعل."
+    busy = _busy.get((session.guild_id, user_id))
+    if busy and busy is not session:
+        return f"❌ أنت داخل لعبة **{busy.title}** حالياً، لازم تخلصها أول."
+    return None
+
+
+def add_player(session: Session, member: discord.Member):
+    session.players[member.id] = member
+    _busy[(session.guild_id, member.id)] = session
+
+
+def remove_player(session: Session, user_id: int):
+    session.players.pop(user_id, None)
+    if _busy.get((session.guild_id, user_id)) is session:
+        _busy.pop((session.guild_id, user_id), None)
+
+
+# ═══════════════════════════ الاقتصاد ═══════════════════════════
+_event_cache: Dict[int, Tuple[float, bool]] = {}
+
+
+async def is_event(guild_id: int) -> bool:
+    hit = _event_cache.get(guild_id)
+    if hit and time.time() - hit[0] < 20:
+        return hit[1]
+    try:
+        v = await db.get_game_event(guild_id)
+    except Exception:
+        v = False
+    _event_cache[guild_id] = (time.time(), v)
+    return v
+
+
+async def set_event(guild_id: int, active: bool):
+    await db.set_game_event(guild_id, active)
+    _event_cache[guild_id] = (time.time(), active)
+
+
+def money(n: int) -> str:
+    return f"${n:,}"
+
+
+def prize_of(session: Session, amount: int) -> int:
+    return amount * EVENT_MULT if session.event else amount
+
+
+def entry_of(session: Session, fee: int) -> int:
+    return 0 if session.event else fee
+
+
+async def balance(guild_id: int, user_id: int) -> int:
+    row = await db.get_economy_data(guild_id, user_id)
+    return int(row["credits"])
+
+
+async def pay(session: Session, user_id: int, amount: int) -> int:
+    """يدفع جائزة (×3 بالفعاليات). يرجع المبلغ الفعلي."""
+    amt = prize_of(session, amount)
+    if amt > 0:
+        await db.update_credits(session.guild_id, user_id, amt)
+    return amt
+
+
+async def refund_entries(session: Session):
+    """يرجع رسوم الدخول لكل اللي دفعوا (لو انلغت اللعبة أو ما فاز أحد)."""
+    if session.settled:
+        return
+    session.settled = True
+    for uid, amt in list(session.entry_paid.items()):
+        if amt > 0:
+            try:
+                await db.update_credits(session.guild_id, uid, amt)
+            except Exception as e:
+                print(f"⚠️ فشل استرجاع {amt} للعضو {uid}: {e}")
+    session.entry_paid.clear()
+
+
+# ═══════════════════════════ الوقت ═══════════════════════════
+def elapsed(later: Union[discord.Message, discord.Interaction], earlier: discord.Message) -> float:
+    """الفرق بين توقيتين من ديسكورد نفسه (رسالة الجواب - رسالة السؤال) بالثواني."""
+    return max(0.0, (later.created_at - earlier.created_at).total_seconds())
+
+
+def fmt_time(seconds: float) -> str:
+    return f"⏱️ {seconds:.2f} ثانية"
+
+
+# ═══════════════════════════ النتائج والنقاط ═══════════════════════════
+async def finish(channel: discord.abc.Messageable, session: Session, title: str, wins: Dict[int, int],
+                 earned: Dict[int, int], winners: set, fast_users: set = frozenset(),
+                 footer_lines: Optional[list] = None, unit: str = "جولة"):
+    """يمنح نقاط اللعب لكل المشاركين ويرسل جدول النتيجة."""
+    rows = []
+    order = sorted(session.players, key=lambda u: (-wins.get(u, 0), -earned.get(u, 0)))
+    medals = ["🥇", "🥈", "🥉"]
+    for i, uid in enumerate(order):
+        pts = POINTS_PLAY + (POINTS_WIN if uid in winners else 0) + (POINTS_FAST if uid in fast_users else 0)
+        try:
+            await db.add_game_points(session.guild_id, uid, pts)
+        except Exception as e:
+            print(f"⚠️ فشل منح نقاط اللعب للعضو {uid}: {e}")
+        m = session.players[uid]
+        earn = earned.get(uid, 0)
+        rows.append(f"{medals[i] if i < 3 else '▫️'} {m.mention} — **{wins.get(uid, 0)}** {unit}"
+                    + (f" • 💰 +{money(earn)}" if earn else "") + f" • ⭐ +{pts}")
+    emb = discord.Embed(title=title, description="\n".join(rows), color=discord.Color.gold())
+    foot = ["⭐ نقاط اللعب: +5 مشاركة • +15 فوز • +5 سرعة (أقل من ثانية)"]
+    if session.event:
+        foot.append("🎉 وضع الفعاليات: الجوائز ×3")
+    emb.set_footer(text=" | ".join(foot + (footer_lines or [])))
+    await channel.send(embed=emb)
+
+
+async def award_points(session: Session, user_id: int, won: bool, fast: bool = False) -> int:
+    """يمنح نقاط اللعب للاعب ويرجع عددها."""
+    pts = POINTS_PLAY + (POINTS_WIN if won else 0) + (POINTS_FAST if fast else 0)
+    try:
+        await db.add_game_points(session.guild_id, user_id, pts)
+    except Exception as e:
+        print(f"⚠️ فشل منح نقاط اللعب للعضو {user_id}: {e}")
+    return pts
+
+
+# ═══════════════════════════ اللوبي ═══════════════════════════
+async def _run_safely(runner, session: Session, channel):
+    try:
+        await runner(session, channel)
+    except Exception as e:
+        traceback.print_exc()
+        try:
+            await refund_entries(session)
+            await channel.send(f"⚠️ صار خطأ بالعبة وانلغت، وتم استرجاع رسوم الدخول.\n`{e}`")
+        except Exception:
+            pass
+    finally:
+        session.settled = True
+        release(session)
+
+
+class LobbyView(discord.ui.View):
+    def __init__(self, session: Session, spec: dict, runner: Callable[[Session, discord.abc.Messageable], Awaitable],
+                 wait: int = 45):
+        super().__init__(timeout=wait)
+        self.session, self.spec, self.runner, self.wait = session, spec, runner, wait
+        self.message: Optional[discord.Message] = None
+        self.started = False
+        self.min_players = spec["min"]
+        self.max_players = spec["max_event"] if session.event else spec["max"]
+
+    def embed(self, started: bool = False) -> discord.Embed:
+        s, sp = self.session, self.spec
+        mult = EVENT_MULT if s.event else 1
+        emb = discord.Embed(title=f"{sp['emoji']} {sp['title']}", description=sp["desc"], color=discord.Color.blurple())
+        emb.add_field(name="💰 الدخول", value="مجاني 🎉" if s.event else money(sp["fee"]), inline=True)
+        emb.add_field(name="🏆 الجائزة", value=sp["prize"](mult), inline=True)
+        emb.add_field(name=f"👥 اللاعبين ({len(s.players)}/{self.max_players})",
+                      value="\n".join(m.mention for m in s.players.values()) or "—", inline=False)
+        foot = "بدأت اللعبة!" if started else f"تبدأ تلقائياً بعد {self.wait} ثانية • الحد الأدنى {self.min_players} لاعبين"
+        if s.event:
+            foot += " • 🎉 وضع الفعاليات"
+        emb.set_footer(text=foot)
+        return emb
+
+    async def _cancel(self, text: str):
+        self.started = True
+        self.stop()
+        release(self.session)
+        if self.message:
+            try:
+                await self.message.edit(content=text, embed=None, view=None)
+            except discord.HTTPException:
+                pass
+
+    async def _begin(self, channel):
+        if self.started:
+            return
+        self.started = True
+        self.stop()
+        s, fee = self.session, entry_of(self.session, self.spec["fee"])
+        if fee > 0:
+            for uid in list(s.players):
+                if await db.spend_credits(s.guild_id, uid, fee):
+                    s.entry_paid[uid] = fee
+                else:
+                    m = s.players[uid]
+                    remove_player(s, uid)
+                    try:
+                        await channel.send(f"❌ {m.mention} رصيدك ما يكفي، انشال من اللعبة.",
+                                           allowed_mentions=discord.AllowedMentions.none())
+                    except discord.HTTPException:
+                        pass
+            if len(s.players) < self.min_players:
+                await refund_entries(s)
+                release(s)
+                if self.message:
+                    try:
+                        await self.message.edit(content="❌ ما اكتمل العدد بعد الخصم، انلغت اللعبة (وتم استرجاع الرسوم).",
+                                                embed=None, view=None)
+                    except discord.HTTPException:
+                        pass
+                return
+        if self.message:
+            try:
+                await self.message.edit(embed=self.embed(started=True), view=None)
+            except discord.HTTPException:
+                pass
+        asyncio.create_task(_run_safely(self.runner, s, channel))
+
+    @discord.ui.button(label="انضمام", style=discord.ButtonStyle.success, emoji="🎮")
+    async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
+        u, s = interaction.user, self.session
+        if u.bot:
+            return
+        err = join_check(s, u.id)
+        if err:
+            return await interaction.response.send_message(err, ephemeral=True)
+        if len(s.players) >= self.max_players:
+            return await interaction.response.send_message("❌ اللوبي ممتلئ.", ephemeral=True)
+        fee = entry_of(s, self.spec["fee"])
+        if fee and await balance(s.guild_id, u.id) < fee:
+            return await interaction.response.send_message(f"❌ رصيدك ما يكفي. الدخول: **{money(fee)}**", ephemeral=True)
+        add_player(s, u)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="خروج", style=discord.ButtonStyle.secondary, emoji="🚪")
+    async def leave(self, interaction: discord.Interaction, button: discord.ui.Button):
+        u, s = interaction.user, self.session
+        if u.id == s.starter_id:
+            return await interaction.response.send_message("❌ أنت المنظم، استخدم **إلغاء** لو تبي تلغي.", ephemeral=True)
+        if u.id not in s.players:
+            return await interaction.response.send_message("❌ أنت مو منضم.", ephemeral=True)
+        remove_player(s, u.id)
+        await interaction.response.edit_message(embed=self.embed(), view=self)
+
+    @discord.ui.button(label="ابدأ", style=discord.ButtonStyle.primary, emoji="▶️")
+    async def start(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.session.starter_id:
+            return await interaction.response.send_message("❌ بس المنظم يبدأ اللعبة.", ephemeral=True)
+        if len(self.session.players) < self.min_players:
+            return await interaction.response.send_message(f"❌ نحتاج **{self.min_players}** لاعبين على الأقل.", ephemeral=True)
+        await interaction.response.defer()
+        await self._begin(interaction.channel)
+
+    @discord.ui.button(label="إلغاء", style=discord.ButtonStyle.danger, emoji="✖️")
+    async def cancel(self, interaction: discord.Interaction, button: discord.ui.Button):
+        if interaction.user.id != self.session.starter_id:
+            return await interaction.response.send_message("❌ بس المنظم يلغي اللعبة.", ephemeral=True)
+        await interaction.response.defer()
+        await self._cancel("❌ تم إلغاء اللعبة.")
+
+    async def on_timeout(self):
+        if self.started:
+            return
+        if len(self.session.players) >= self.min_players and self.message:
+            await self._begin(self.message.channel)
+        else:
+            await self._cancel("⌛ ما اكتمل العدد، تم إلغاء اللعبة.")
+
+
+async def launch(message: discord.Message, spec: dict, runner, wait: int = 45):
+    """يفتح لوبي للعبة جماعية من رسالة أمر (Z.xxx)."""
+    session, err = await open_session(message.author, message.channel.id, spec["key"], spec["title"])
+    if err:
+        return await message.reply(err, mention_author=False, delete_after=10)
+    view = LobbyView(session, spec, runner, wait)
+    try:
+        view.message = await message.channel.send(embed=view.embed(), view=view)
+    except Exception:
+        release(session)
+        raise
+
+
+async def launch_solo(message: discord.Message, spec: dict, runner):
+    """يبدأ لعبة فردية: قفل + خصم الدخول (إلا بالفعاليات) ثم يشغل اللعبة."""
+    session, err = await open_session(message.author, message.channel.id, spec["key"], spec["title"])
+    if err:
+        return await message.reply(err, mention_author=False, delete_after=10)
+    fee = entry_of(session, spec.get("fee", 0))
+    if fee:
+        if not await db.spend_credits(session.guild_id, message.author.id, fee):
+            release(session)
+            return await message.reply(f"❌ رصيدك ما يكفي. الدخول: **{money(fee)}**", mention_author=False, delete_after=10)
+        session.entry_paid[message.author.id] = fee
+    asyncio.create_task(_run_safely(runner, session, message.channel))
+
+
+async def setup(bot):
+    """ملف مساعد فقط، لا يضيف أوامر."""
+    pass
