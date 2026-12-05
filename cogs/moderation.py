@@ -46,6 +46,7 @@ async def public_reply(interaction: discord.Interaction, key: str, **variables):
 
 
 class Moderation(commands.Cog):
+    # الصلاحيات هنا ما عادت decorators: الفحص مركزي في admin_core.GuardedTree (من لوحة /dashboard ← الإدارة).
     def __init__(self, bot):
         self.bot = bot
 
@@ -56,7 +57,6 @@ class Moderation(commands.Cog):
         target="الروم أو الكاتيجوري المراد تعديله (اتركه فارغاً لتعديل الروم الحالي)",
         restricted="اختر True لجعلها مقيدة عمرياً (NSFW) أو False لجعلها عادية"
     )
-    @app_commands.checks.has_permissions(manage_channels=True)
     async def channel_age(self, interaction: discord.Interaction, target: Optional[discord.abc.GuildChannel] = None, restricted: bool = True):
         target_channel = target or interaction.channel
         
@@ -95,7 +95,6 @@ class Moderation(commands.Cog):
                 await reply(interaction, msg, ephemeral=True)
 
     @app_commands.command(name="ban", description="حظر عضو من السيرفر")
-    @app_commands.checks.has_permissions(ban_members=True)
     async def ban(self, interaction: discord.Interaction, member: discord.Member, reason: Optional[str] = "لا يوجد سبب"):
         if member.id == interaction.user.id:
             await reply(interaction, "❌ لا يمكنك حظر نفسك!", ephemeral=True)
@@ -117,7 +116,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحيات كافية لحظر هذا العضو (قد تكون رتبته أعلى مني).", ephemeral=True)
 
     @app_commands.command(name="unban", description="فك الحظر عن عضو باستخدام ID")
-    @app_commands.checks.has_permissions(ban_members=True)
     async def unban(self, interaction: discord.Interaction, user_id: str):
         try:
             user = await self.bot.fetch_user(int(user_id))
@@ -131,7 +129,6 @@ class Moderation(commands.Cog):
             await reply(interaction, f"❌ تعذر فك الحظر: {e}", ephemeral=True)
 
     @app_commands.command(name="kick", description="طرد عضو خارج السيرفر")
-    @app_commands.checks.has_permissions(kick_members=True)
     async def kick(self, interaction: discord.Interaction, member: discord.Member, reason: Optional[str] = "لا يوجد سبب"):
         if member.id == interaction.user.id:
             await reply(interaction, "❌ لا يمكنك طرد نفسك!", ephemeral=True)
@@ -153,7 +150,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحيات كافية لطرد هذا العضو.", ephemeral=True)
 
     @app_commands.command(name="timeout", description="كتم عضو لمنعه من الكتابة والتفاعل لفترة محددة")
-    @app_commands.checks.has_permissions(moderate_members=True)
     async def timeout(self, interaction: discord.Interaction, member: discord.Member, minutes: int, reason: Optional[str] = "لا يوجد سبب"):
         if member.id == interaction.user.id:
             await reply(interaction, "❌ لا يمكنك كتم نفسك!", ephemeral=True)
@@ -173,7 +169,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحيات كافية لكتم هذا العضو.", ephemeral=True)
 
     @app_commands.command(name="unmute", description="فك الكتم عن عضو")
-    @app_commands.checks.has_permissions(moderate_members=True)
     async def unmute(self, interaction: discord.Interaction, member: discord.Member):
         err = hierarchy_error(interaction, member)
         if err:
@@ -186,7 +181,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحيات كافية لفك الكتم عن هذا العضو.", ephemeral=True)
 
     @app_commands.command(name="clear", description="مسح عدد محدد من الرسائل في الروم الحالي")
-    @app_commands.checks.has_permissions(manage_messages=True)
     async def clear(self, interaction: discord.Interaction, amount: int, member: Optional[discord.Member] = None):
         await interaction.response.defer(ephemeral=True)
         try:
@@ -201,7 +195,6 @@ class Moderation(commands.Cog):
             await interaction.followup.send("❌ لا أملك صلاحية إدارة الرسائل في هذه القناة!", ephemeral=True)
 
     @app_commands.command(name="lock", description="قفل الروم ومنع الأعضاء من الكتابة")
-    @app_commands.checks.has_permissions(manage_channels=True)
     async def lock(self, interaction: discord.Interaction):
         try:
             await set_everyone_send(interaction.channel, interaction.guild.default_role, False)
@@ -210,7 +203,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحية تعديل صلاحيات القناة!", ephemeral=True)
 
     @app_commands.command(name="unlock", description="فتح الروم وإعادة السماح بالكتابة")
-    @app_commands.checks.has_permissions(manage_channels=True)
     async def unlock(self, interaction: discord.Interaction):
         try:
             await set_everyone_send(interaction.channel, interaction.guild.default_role, None)
@@ -219,7 +211,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحية تعديل صلاحيات القناة!", ephemeral=True)
 
     @app_commands.command(name="slowmode", description="تفعيل الوضع البطئ للقناة (ضع 0 لإلغائه)")
-    @app_commands.checks.has_permissions(manage_channels=True)
     async def slowmode(self, interaction: discord.Interaction, seconds: int):
         try:
             await interaction.channel.edit(slowmode_delay=seconds)
@@ -231,7 +222,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحية تعديل هذه القناة!", ephemeral=True)
 
     @app_commands.command(name="warn", description="إعطاء تحذير رسمي لعضو")
-    @app_commands.checks.has_permissions(manage_messages=True)
     async def warn(self, interaction: discord.Interaction, member: discord.Member, reason: str):
         if member.bot:
             await reply(interaction, "❌ لا يمكنك تحذير البوتات!", ephemeral=True)
@@ -260,13 +250,11 @@ class Moderation(commands.Cog):
         await reply(interaction, embed=embed)
 
     @app_commands.command(name="clear-warns", description="مسح جميع التحذيرات عن عضو معين")
-    @app_commands.checks.has_permissions(administrator=True)
     async def clear_warns(self, interaction: discord.Interaction, member: discord.Member):
         await db.clear_warnings(interaction.guild_id, member.id)
         await reply(interaction, f"🧹 تم مسح جميع تحذيرات العضو {member.mention} بنجاح!")
 
     @app_commands.command(name="move", description="نقل عضو إلى الروم الصوتي الموجود فيه أنت")
-    @app_commands.checks.has_permissions(move_members=True)
     async def move(self, interaction: discord.Interaction, member: discord.Member):
         if not interaction.user.voice or not interaction.user.voice.channel:
             await reply(interaction, "❌ يجب أن تكون في روم صوتي أولاً!", ephemeral=True)
@@ -281,7 +269,6 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحية نقل الأعضاء بين الرومات الصوتية!", ephemeral=True)
 
     @app_commands.command(name="vkick", description="طرد عضو من الروم الصوتي")
-    @app_commands.checks.has_permissions(move_members=True)
     async def vkick(self, interaction: discord.Interaction, member: discord.Member):
         if not member.voice or not member.voice.channel:
             await reply(interaction, "❌ العضو غير متواجد في روم صوتي حالياً!", ephemeral=True)

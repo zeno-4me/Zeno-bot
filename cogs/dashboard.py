@@ -12,6 +12,7 @@ try:
     from cogs.dash_shortcuts import open_shortcuts
     from cogs.dash_messages import open_messages
     from cogs.dash_shop import open_shop
+    from cogs.dash_admin import open_admin
 except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_common import NavView, ModalBase, show, onoff
     from dash_welcome import open_welcome
@@ -19,6 +20,7 @@ except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_shortcuts import open_shortcuts
     from dash_messages import open_messages
     from dash_shop import open_shop
+    from dash_admin import open_admin
 
 
 def main_embed() -> discord.Embed:
@@ -31,6 +33,7 @@ def main_embed() -> discord.Embed:
                      "💬 **الرسائل التلقائية** — تنبيهات الحماية والتحذيرات والعقوبات\n"
                      "🛒 **المتجر** — رتبة المرجع اللي تنشأ تحتها رتب العائلات والكلانات\n"
                      "🛡️ **الحماية** — منع الروابط والدعوات والكلمات + تحويل السوشل\n"
+                     "👮 **الإدارة** — الرتب الإدارية، تخصيص كل أمر إداري، اختصارات نصية، وسجلات السيرفر\n"
                      "🧰 **عام** — قناة السجلات والرتبة التلقائية\n\n"
                      "📌 *الإمبد والتذاكر وأزرار الرتب من أمر* `/panels`"),
         color=discord.Color.blurple())
@@ -186,6 +189,7 @@ class _LinkBaseView(discord.ui.View):
         if not interaction.user.guild_permissions.administrator:
             await reply(interaction, "❌ هذه اللوحة للإداريين فقط!", ephemeral=True)
             return False
+        db.mark_actor(interaction.guild_id, interaction.user.id)   # لسجل التعديلات
         return True
 
 
@@ -321,6 +325,7 @@ class AutoModSettingsView(discord.ui.View):
         if not interaction.user.guild_permissions.administrator:
             await reply(interaction, "❌ هذه اللوحة للإداريين فقط!", ephemeral=True)
             return False
+        db.mark_actor(interaction.guild_id, interaction.user.id)   # لسجل التعديلات
         return True
 
     async def _flip(self, interaction: discord.Interaction, key: str):
@@ -365,6 +370,7 @@ SECTIONS = [
     ("💬 الرسائل التلقائية", "تنبيهات الحماية والتحذيرات والعقوبات", "💬", "messages"),
     ("🛒 المتجر", "رتبة إنشاء رتب العائلات والكلانات والرتب الخاصة", "🛒", "shop"),
     ("🛡️ الحماية والتعديل الآلي", "الروابط والدعوات والكلمات وتحويل السوشل", "🛡️", "automod"),
+    ("👮 الإدارة", "الرتب الإدارية، تخصيص الأوامر، اختصارات نصية، سجلات السيرفر", "👮", "admin"),
     ("🧰 عام", "قناة السجلات والرتبة التلقائية", "🧰", "general"),
 ]
 
@@ -389,6 +395,8 @@ class DashboardSelectMenu(discord.ui.Select):
         elif sel == "automod":
             st = await db.get_guild_settings(interaction.guild_id)
             await edit_reply(interaction, content=None, embed=build_automod_embed(st), view=AutoModSettingsView())
+        elif sel == "admin":
+            await open_admin(interaction, show_main)
         elif sel == "general":
             await show_general(interaction)
 
@@ -402,6 +410,7 @@ class MainDashboardView(discord.ui.View):
         if not interaction.user.guild_permissions.administrator:
             await reply(interaction, "❌ هذه اللوحة للإداريين فقط!", ephemeral=True)
             return False
+        db.mark_actor(interaction.guild_id, interaction.user.id)   # لسجل التعديلات
         return True
 
 

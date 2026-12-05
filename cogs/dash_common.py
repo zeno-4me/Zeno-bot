@@ -43,6 +43,7 @@ class NavView(discord.ui.View):
         if not perms or not perms.administrator:
             await reply(interaction, "❌ هذه اللوحة للإداريين فقط!", ephemeral=True)
             return False
+        db.mark_actor(interaction.guild_id, interaction.user.id)   # لسجل التعديلات
         return True
 
     async def on_error(self, interaction: discord.Interaction, error: Exception, item) -> None:

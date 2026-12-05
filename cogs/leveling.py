@@ -355,8 +355,8 @@ class Leveling(commands.Cog):
         await reply(interaction, embed=embed, view=TopView(interaction.guild, interaction.user.id, cat, page, pages))
 
     # ───────────── إدارة الخبرة (للإداريين) ─────────────
-    xp_group = app_commands.Group(name="xp", description="إدارة خبرة الأعضاء (للإدارة)", guild_only=True,
-                                  default_permissions=discord.Permissions(administrator=True))
+    # الصلاحيات تتحكم فيها لوحة الإدارة (admin_core.GuardedTree)، الافتراضي: أدمن فقط
+    xp_group = app_commands.Group(name="xp", description="إدارة خبرة الأعضاء (للإدارة)", guild_only=True)
 
     async def _apply(self, interaction, member, kind, amount, mode):
         cfg = await db.get_level_cfg(interaction.guild_id)
@@ -375,28 +375,24 @@ class Leveling(commands.Cog):
         return new
 
     @xp_group.command(name="add", description="إضافة خبرة لعضو")
-    @app_commands.checks.has_permissions(administrator=True)
     async def xp_add(self, interaction: discord.Interaction, member: discord.Member,
                      amount: app_commands.Range[int, 1, 10_000_000], kind: Literal["كتابي", "صوتي"] = "كتابي"):
         new = await self._apply(interaction, member, kind, amount, "add")
         await reply(interaction, f"✅ أضفت `{amount:,}` XP ({kind}) لـ {member.mention} — لفله الأساسي الحين **{new}**")
 
     @xp_group.command(name="remove", description="سحب خبرة من عضو")
-    @app_commands.checks.has_permissions(administrator=True)
     async def xp_remove(self, interaction: discord.Interaction, member: discord.Member,
                         amount: app_commands.Range[int, 1, 10_000_000], kind: Literal["كتابي", "صوتي"] = "كتابي"):
         new = await self._apply(interaction, member, kind, amount, "remove")
         await reply(interaction, f"✅ سحبت `{amount:,}` XP ({kind}) من {member.mention} — لفله الأساسي الحين **{new}**")
 
     @xp_group.command(name="set", description="تحديد خبرة عضو بقيمة معينة")
-    @app_commands.checks.has_permissions(administrator=True)
     async def xp_set(self, interaction: discord.Interaction, member: discord.Member,
                      amount: app_commands.Range[int, 0, 100_000_000], kind: Literal["كتابي", "صوتي"] = "كتابي"):
         new = await self._apply(interaction, member, kind, amount, "set")
         await reply(interaction, f"✅ خبرة {member.mention} ({kind}) صارت `{amount:,}` XP — لفله الأساسي **{new}**")
 
     @xp_group.command(name="reset", description="تصفير كل خبرة ولفل عضو")
-    @app_commands.checks.has_permissions(administrator=True)
     async def xp_reset(self, interaction: discord.Interaction, member: discord.Member):
         await db.set_user_xp(interaction.guild_id, member.id, text_xp=0, voice_xp=0)
         await reply(interaction, f"🧹 تم تصفير مستوى {member.mention}.")
