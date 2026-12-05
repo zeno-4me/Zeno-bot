@@ -646,6 +646,8 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_shortcuts_guild ON shortcuts (guild_id);",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_shortcuts ON shop_shortcuts (guild_id, lower(trigger_text));",
                 "CREATE INDEX IF NOT EXISTS idx_shop_shortcuts_asset ON shop_shortcuts (asset_id);",
+                "ALTER TABLE economy ADD COLUMN IF NOT EXISTS game_points BIGINT DEFAULT 0;",
+                "CREATE TABLE IF NOT EXISTS game_events (guild_id BIGINT PRIMARY KEY, active INT DEFAULT 0);",
                 "CREATE INDEX IF NOT EXISTS idx_activity_lookup ON activity_log (guild_id, user_id, timestamp);",
                 "CREATE INDEX IF NOT EXISTS idx_tickets_lookup ON tickets (guild_id, panel_id, owner_id);"
             ]
@@ -1347,6 +1349,34 @@ class Database:
                 "WHERE guild_id = $2 AND user_id = $3 RETURNING credits",
                 amount, guild_id, user_id)
             return row['credits']
+
+    # ───────────── نقاط اللعب + وضع الفعاليات ─────────────
+    async def add_game_points(self, guild_id: int, user_id: int, amount: int) -> int:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await self._ensure_economy_row(conn, guild_id, user_id)
+            return await conn.fetchval(
+                "UPDATE economy SET game_points = COALESCE(game_points, 0) + $1::bigint "
+                "WHERE guild_id = $2 AND user_id = $3 RETURNING game_points", amount, guild_id, user_id)
+
+    async def get_game_points(self, guild_id: int, user_id: int) -> int:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            v = await conn.fetchval("SELECT game_points FROM economy WHERE guild_id = $1 AND user_id = $2",
+                                    guild_id, user_id)
+            return int(v or 0)
+
+    async def get_game_event(self, guild_id: int) -> bool:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return bool(await conn.fetchval("SELECT active FROM game_events WHERE guild_id = $1", guild_id))
+
+    async def set_game_event(self, guild_id: int, active: bool):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO game_events (guild_id, active) VALUES ($1, $2) "
+                "ON CONFLICT (guild_id) DO UPDATE SET active = EXCLUDED.active", guild_id, 1 if active else 0)
 
     async def transfer_credits(self, guild_id: int, from_id: int, to_id: int, amount: int):
         """تحويل ذرّي بين عضوين. يرجع (نجح؟, رصيد المرسل)."""
