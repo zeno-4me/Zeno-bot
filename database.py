@@ -643,6 +643,7 @@ class Database:
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_members ON shop_members (asset_id, user_id);",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS shop_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS admin_config TEXT DEFAULT '{}';",
+                "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS games_config TEXT DEFAULT '{}';",
                 "CREATE INDEX IF NOT EXISTS idx_shortcuts_guild ON shortcuts (guild_id);",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_shortcuts ON shop_shortcuts (guild_id, lower(trigger_text));",
                 "CREATE INDEX IF NOT EXISTS idx_shop_shortcuts_asset ON shop_shortcuts (asset_id);",
@@ -724,7 +725,7 @@ class Database:
         except Exception:
             res['link_embed_config'] = {}
 
-        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config', 'admin_config'):
+        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config', 'admin_config', 'games_config'):
             try:
                 v = res.get(col)
                 res[col] = json.loads(v) if isinstance(v, str) and v else (v if isinstance(v, dict) else {})
@@ -1696,6 +1697,17 @@ class Database:
     async def set_shop_cfg(self, guild_id: int, cfg: dict):
         await self.update_guild_setting(guild_id, "shop_config", cfg)
 
+    async def get_games_cfg(self, guild_id: int) -> dict:
+        """إعدادات الألعاب: channels = رومات/كاتيجوريات الألعاب (فاضية = كل الرومات)، event_channel_id = روم الفعاليات."""
+        st = await self.get_guild_settings(guild_id)
+        cfg = deep_merge({"channels": [], "event_channel_id": 0}, st.get('games_config') or {})
+        if not isinstance(cfg.get("channels"), list):
+            cfg["channels"] = []
+        return cfg
+
+    async def set_games_cfg(self, guild_id: int, cfg: dict):
+        await self.update_guild_setting(guild_id, "games_config", cfg)
+
     async def create_asset(self, guild_id: int, owner_id: int, slot: str, kind: str, role_id: int):
         """يرجع الصف، أو None إذا كان يملك واحدة بنفس الخانة أصلاً."""
         await self._ensure_connection()
@@ -1844,6 +1856,7 @@ class Database:
 _SETTING_DEFAULTS.update({
     "welcome_config": DEFAULT_WELCOME, "level_config": DEFAULT_LEVEL, "admin_config": DEFAULT_ADMIN,
     "shop_config": {"anchor_role_id": 0}, "link_embed_config": DEFAULT_LINK_CONFIG,
+    "games_config": {"channels": [], "event_channel_id": 0},
 })
 
 db = Database()
