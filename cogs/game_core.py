@@ -34,6 +34,8 @@ class Session:
         self.created = time.time()
         self.released = False
         self.settled = False                      # انصرفت الجوائز/الاسترجاع؟
+        self.thread: Optional[discord.Thread] = None   # ثريد اللعبة (ألعاب الثريد)
+        self.muted: set = set()                   # لاعبين انطردوا/ماتوا: ممنوع يتكلمون بالثريد
 
 
 _sessions: Dict[Tuple[int, int, str], Session] = {}
@@ -70,10 +72,10 @@ def start_check(guild_id: int, channel_id: int, key: str, title: str, user_id: i
 
 async def open_session(member: discord.Member, channel_id: int, key: str, title: str):
     """يفتح جلسة ويضيف اللي بدأها كلاعب. يرجع (session, None) أو (None, رسالة_خطأ)."""
-    err = start_check(member.guild.id, channel_id, key, title, member.id)
+    err = await channel_error(member.guild, channel_id) or start_check(member.guild.id, channel_id, key, title, member.id)
     if err:
         return None, err
-    s = Session(member.guild.id, channel_id, key, title, member.id, await is_event(member.guild.id))
+    s = Session(member.guild.id, channel_id, key, title, member.id, await is_event(member.guild.id, channel_id))
     _sessions[(s.guild_id, s.channel_id, s.key)] = s
     add_player(s, member)
     return s, None
@@ -101,20 +103,115 @@ def remove_player(session: Session, user_id: int):
         _busy.pop((session.guild_id, user_id), None)
 
 
+# ═══════════════════════════ كتالوج الألعاب (لقائمة Z.Game) ═══════════════════════════
+CATALOG: Dict[str, dict] = {}
+
+
+def catalog(key: str, section: str, emoji: str, title: str, value):
+    """section: solo / group / event.  value(event: bool, mult: int) -> نص الوصف."""
+    CATALOG[key] = dict(key=key, section=section, emoji=emoji, title=title, value=value)
+
+
+def info(fee: int, win: int, cmd: str, extra: str = ""):
+    """يبني وصف موحد: الدخول، الخسارة، الفوز (بعملة البوت)."""
+    def f(event: bool, mult: int) -> str:
+        if event:
+            top = f"💰 الدخول: **مجاني 🎉** • 🏆 الفوز: **{money(win * mult)}**"
+        else:
+            top = (f"💰 الدخول: **{money(fee)}** • ❌ لو خسرت: **−{money(fee)}** • "
+                   f"🏆 لو فزت: **{money(win)}** (ربح +{money(max(0, win - fee))})")
+        return top + (f"\n{extra}" if extra else "") + f"\n`{cmd}`"
+    return f
+
+
+# ═══════════════════════════ ثريدات الألعاب ═══════════════════════════
+_threads: Dict[int, Session] = {}
+
+
+async def make_thread(session: Session, msg: discord.Message, name: str) -> Optional[discord.Thread]:
+    """ينشئ ثريد من رسالة اللوبي. الكل يشوفه، بس اللاعبين يتكلمون (الباقي تنحذف رسائلهم)."""
+    try:
+        th = await msg.create_thread(name=name[:90], auto_archive_duration=60)
+    except (discord.Forbidden, discord.HTTPException):
+        return None
+    session.thread = th
+    _threads[th.id] = session
+    return th
+
+
+async def close_thread(session: Session, delay: int = 45):
+    th = session.thread
+    if not th:
+        return
+    try:
+        await th.send(f"🔒 انتهت اللعبة. يتقفل الثريد بعد {delay} ثانية.")
+    except discord.HTTPException:
+        pass
+    await asyncio.sleep(delay)
+    try:
+        await th.edit(locked=True, archived=True)
+    except (discord.Forbidden, discord.HTTPException):
+        pass
+    _threads.pop(th.id, None)
+
+
+def thread_may_speak(thread_id: int, user_id: int) -> Optional[bool]:
+    """None = مو ثريد لعبة، True = مسموح، False = ممنوع."""
+    s = _threads.get(thread_id)
+    if s is None:
+        return None
+    return user_id in s.players and user_id not in s.muted
+
+
 # ═══════════════════════════ الاقتصاد ═══════════════════════════
 _event_cache: Dict[int, Tuple[float, bool]] = {}
 
 
-async def is_event(guild_id: int) -> bool:
+async def games_cfg(guild_id: int) -> dict:
+    try:
+        return await db.get_games_cfg(guild_id)
+    except Exception:
+        return {"channels": [], "event_channel_id": 0}
+
+
+async def is_event(guild_id: int, channel_id: Optional[int] = None) -> bool:
+    """وضع الفعاليات. لو محدد روم فعاليات من الداشبورد، الفعالية تشتغل فيه بس (وبقية الرومات تلعب عادي)."""
     hit = _event_cache.get(guild_id)
     if hit and time.time() - hit[0] < 20:
-        return hit[1]
-    try:
-        v = await db.get_game_event(guild_id)
-    except Exception:
-        v = False
-    _event_cache[guild_id] = (time.time(), v)
-    return v
+        flag = hit[1]
+    else:
+        try:
+            flag = await db.get_game_event(guild_id)
+        except Exception:
+            flag = False
+        _event_cache[guild_id] = (time.time(), flag)
+    if not flag or channel_id is None:
+        return flag
+    ev = (await games_cfg(guild_id)).get("event_channel_id") or 0
+    return (channel_id == ev) if ev else flag
+
+
+async def channel_error(guild: discord.Guild, channel_id: int) -> Optional[str]:
+    """لو الإدارة حددت رومات للألعاب، الألعاب ما تنلعب إلا فيها (أو بروم الفعاليات). يرجع نص الخطأ أو None."""
+    cfg = await games_cfg(guild.id)
+    allowed = set(cfg.get("channels") or [])
+    if not allowed:
+        return None
+    ev = cfg.get("event_channel_id") or 0
+    ids = {channel_id}
+    ch = guild.get_channel_or_thread(channel_id)
+    if ch is not None:
+        pid = getattr(ch, "parent_id", None) if isinstance(ch, discord.Thread) else None
+        if pid:
+            ids.add(pid)
+            ch = guild.get_channel(pid)
+        cat = getattr(ch, "category_id", None)
+        if cat:
+            ids.add(cat)
+    if ids & allowed or (ev and ev in ids):
+        return None
+    where = [f"<#{i}>" for i in list(allowed)[:6]] + ([f"<#{ev}>"] if ev and ev not in allowed else [])
+    return f"🎮 الألعاب تنلعب بس في: {' '.join(where)}"
 
 
 async def set_event(guild_id: int, active: bool):
@@ -208,9 +305,14 @@ async def award_points(session: Session, user_id: int, won: bool, fast: bool = F
 
 
 # ═══════════════════════════ اللوبي ═══════════════════════════
-async def _run_safely(runner, session: Session, channel):
+async def _run_safely(runner, session: Session, channel, parent=None):
     try:
-        await runner(session, channel)
+        res = await runner(session, channel)
+        if parent is not None and isinstance(res, str) and res:
+            try:
+                await parent.send(res, allowed_mentions=discord.AllowedMentions.none())
+            except discord.HTTPException:
+                pass
     except Exception as e:
         traceback.print_exc()
         try:
@@ -221,6 +323,8 @@ async def _run_safely(runner, session: Session, channel):
     finally:
         session.settled = True
         release(session)
+        if session.thread:
+            asyncio.create_task(close_thread(session))
 
 
 class LobbyView(discord.ui.View):
@@ -290,7 +394,27 @@ class LobbyView(discord.ui.View):
                 await self.message.edit(embed=self.embed(started=True), view=None)
             except discord.HTTPException:
                 pass
-        asyncio.create_task(_run_safely(self.runner, s, channel))
+        run_ch, parent = channel, None
+        if self.spec.get("thread"):
+            th = await make_thread(s, self.message, f"{self.spec['emoji']} {self.spec['title']}") if self.message else None
+            if th is None:
+                await refund_entries(s)
+                release(s)
+                if self.message:
+                    try:
+                        await self.message.edit(
+                            content="❌ ما قدرت أنشئ ثريد للعبة. أعطوني صلاحيات: إنشاء ثريدات عامة + إرسال رسائل بالثريدات + إدارة الرسائل (وتم استرجاع الرسوم).",
+                            embed=None, view=None)
+                    except discord.HTTPException:
+                        pass
+                return
+            run_ch, parent = th, self.message.channel
+            try:
+                await th.send(" ".join(m.mention for m in s.players.values())
+                              + "\n🔇 **الثريد للاعبين فقط** — أي أحد غير المشاركين تنحذف رسالته.")
+            except discord.HTTPException:
+                pass
+        asyncio.create_task(_run_safely(self.runner, s, run_ch, parent))
 
     @discord.ui.button(label="انضمام", style=discord.ButtonStyle.success, emoji="🎮")
     async def join(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -307,6 +431,8 @@ class LobbyView(discord.ui.View):
             return await interaction.response.send_message(f"❌ رصيدك ما يكفي. الدخول: **{money(fee)}**", ephemeral=True)
         add_player(s, u)
         await interaction.response.edit_message(embed=self.embed(), view=self)
+        if self.spec.get("auto_full") and len(s.players) >= self.max_players:
+            await self._begin(interaction.channel)
 
     @discord.ui.button(label="خروج", style=discord.ButtonStyle.secondary, emoji="🚪")
     async def leave(self, interaction: discord.Interaction, button: discord.ui.Button):
@@ -345,6 +471,13 @@ class LobbyView(discord.ui.View):
 
 async def launch(message: discord.Message, spec: dict, runner, wait: int = 45):
     """يفتح لوبي للعبة جماعية من رسالة أمر (Z.xxx)."""
+    if spec.get("event_only") and not await is_event(message.guild.id, message.channel.id):
+        ev = (await games_cfg(message.guild.id)).get("event_channel_id")
+        where = f"في روم الفعاليات <#{ev}> وقت الفعالية" if ev else "وقت الفعاليات (`Z.event on`)"
+        return await message.reply(f"🎪 **{spec['title']}** للفعاليات فقط، تنلعب {where}.",
+                                   mention_author=False, delete_after=12)
+    if spec.get("thread") and isinstance(message.channel, discord.Thread):
+        return await message.reply("❌ ما أقدر أسوي ثريد داخل ثريد، ابدأ اللعبة من روم عادي.", mention_author=False, delete_after=10)
     session, err = await open_session(message.author, message.channel.id, spec["key"], spec["title"])
     if err:
         return await message.reply(err, mention_author=False, delete_after=10)

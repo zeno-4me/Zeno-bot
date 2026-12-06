@@ -8,6 +8,7 @@
     Z.fast            ← ⚡ من الأسرع؟ (ضغط الزر)
     Z.math            ← 🧮 تحدي الحساب
     Z.words           ← ⌨️ حرب الكلمات (أسرع كاتب)
+    (اربعة في صف، صح أو خطأ، كلمة بآخر حرف، المزاد، الكراسي، الروليت، من برا السالفة؟، مافيا: في ملفات game_c4 / game_party / game_thread)
     Z.points [@عضو]   ← نقاط اللعب
     Z.event on/off    ← وضع الفعاليات (للإدارة): دخول مجاني + جوائز ×3
 
@@ -28,6 +29,8 @@ try:
 except ImportError:  # لو الكوجز في نفس مجلد المشروع
     import game_core as gc
 
+EVENT_ON_WORDS = {"تشغيل", "شغل", "شغّل", "تشغيل الفعالية", "ابدأ الفعالية", "بدء الفعالية"}
+EVENT_OFF_WORDS = {"ايقاف", "إيقاف", "ايقاف الفعالية", "إيقاف الفعالية", "انهاء الفعالية", "إنهاء الفعالية"}
 LIST_ALIASES = {"game", "games", "العاب", "ألعاب", "الالعاب", "الألعاب"}
 
 # ═══════════════════════════ مواصفات الألعاب ═══════════════════════════
@@ -812,35 +815,58 @@ class Games(commands.Cog):
 
     # ───────────── قائمة / نقاط / فعاليات ─────────────
     async def send_list(self, message: discord.Message):
-        event = await gc.is_event(message.guild.id)
+        event = await gc.is_event(message.guild.id, message.channel.id)
         mult = gc.EVENT_MULT if event else 1
-        banner = "🎉 **وضع الفعاليات شغال:** دخول مجاني وجوائز ×3\n" if event else ""
+        banner = "🎉 **وضع الفعاليات شغال:** دخول مجاني وجوائز ×3\n\n" if event else ""
 
         def cmd(sp):
             return f"Z.{sorted(sp['aliases'] & {sp['key']})[0]}"
 
-        solo = discord.Embed(title="🎯 الألعاب الفردية", color=discord.Color.green(), description=banner + "العب ضد البوت لحالك:")
-        xo_lv = " • ".join(f"{c['emoji']} {c['name']} ({'مجاني' if event else gc.money(c['fee'])} ← {gc.money(c['win'] * mult)})"
-                           for c in XO_LEVELS.values())
-        solo.add_field(name=f"{X}{O} XO ضد البوت", value=f"3 مستويات: {xo_lv}\n`Z.xo` ثم اختر المستوى", inline=False)
-        for sp in SOLO_SPECS.values():
-            fee = "مجاني" if (event or not sp["fee"]) else gc.money(sp["fee"])
-            solo.add_field(name=f"{sp['emoji']} {sp['title']}",
-                           value=f"دخول: **{fee}** • جائزة: **{sp['prize'](mult)}**\n`{cmd(sp)}`", inline=False)
+        def head(fee, prize_text):
+            if event:
+                return f"💰 الدخول: **مجاني 🎉** • 🏆 الفوز: **{prize_text}**"
+            if not fee:
+                return f"💰 الدخول: **مجاني** • 🏆 {prize_text}"
+            return f"💰 الدخول: **{gc.money(fee)}** • ❌ لو خسرت: **−{gc.money(fee)}** • 🏆 الفوز: **{prize_text}**"
 
-        multi = discord.Embed(title="👥 الألعاب الجماعية", color=discord.Color.blurple(), description=banner)
+        # ───────── 🎯 الفردية ─────────
+        solo = discord.Embed(title="🎯 الألعاب الفردية", color=discord.Color.green(),
+                             description=banner + "# 🎯 الألعاب الفردية\nالعب ضد البوت لحالك:")
+        xo_lv = "\n".join(f"{c['emoji']} {c['name']}: دخول {'مجاني' if event else gc.money(c['fee'])} ← فوز **{gc.money(c['win'] * mult)}**"
+                          for c in XO_LEVELS.values())
+        solo.add_field(name=f"{X}{O} XO ضد البوت", value=f"3 مستويات (لو خسرت تخسر الدخول):\n{xo_lv}\n`Z.xo` ثم اختر المستوى", inline=False)
+        for sp in SOLO_SPECS.values():
+            solo.add_field(name=f"{sp['emoji']} {sp['title']}",
+                           value=f"{head(sp['fee'], sp['prize'](mult))}\n`{cmd(sp)}`", inline=False)
+        for ent in gc.CATALOG.values():
+            if ent["section"] == "solo":
+                solo.add_field(name=f"{ent['emoji']} {ent['title']}", value=ent["value"](event, mult), inline=False)
+
+        # ───────── 👥 الجماعية ─────────
+        multi = discord.Embed(title="👥 الألعاب الجماعية", color=discord.Color.blurple(),
+                              description=banner + "# 👥 الألعاب الجماعية\nالعب مع الأعضاء:")
         multi.add_field(name=f"{X}{O} XO ضد لاعب",
-                        value=f"دخول: **{'مجاني' if event else gc.money(XO_PVP['fee'])}** • جائزة: **{gc.money(XO_PVP['win'] * mult)}**\n`Z.xo` أو `Z.xo @عضو`",
-                        inline=False)
+                        value=f"{head(XO_PVP['fee'], gc.money(XO_PVP['win'] * mult))}\n`Z.xo` أو `Z.xo @عضو`", inline=False)
         for sp in SPECS.values():
-            fee = "مجاني" if event else gc.money(sp["fee"])
+            maxp = sp["max_event"] if event else sp["max"]
             multi.add_field(name=f"{sp['emoji']} {sp['title']}",
-                            value=f"دخول: **{fee}** • جائزة: **{sp['prize'](mult)}**\n"
-                                  f"`{cmd(sp)}` ({sp['min']}-{sp['max_event'] if event else sp['max']} لاعبين)",
-                            inline=False)
-        multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة.", inline=False)
-        multi.set_footer(text="ألعاب جديدة قريباً ✨")
-        await message.channel.send(embeds=[solo, multi])
+                            value=f"{head(sp['fee'], sp['prize'](mult))}\n`{cmd(sp)}` ({sp['min']}-{maxp} لاعبين)", inline=False)
+        for ent in gc.CATALOG.values():
+            if ent["section"] == "group":
+                multi.add_field(name=f"{ent['emoji']} {ent['title']}", value=ent["value"](event, mult), inline=False)
+        multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة تلعبها.", inline=False)
+
+        embeds = [solo, multi]
+        # ───────── 🎪 الفعاليات ─────────
+        ev_ents = [e for e in gc.CATALOG.values() if e["section"] == "event"]
+        if ev_ents:
+            ev = discord.Embed(title="🎪 ألعاب الفعاليات فقط", color=discord.Color.gold(),
+                               description="# 🎪 ألعاب الفعاليات\n" + ("" if event else "تشتغل بس لما تفعّل الإدارة الفعاليات بـ `Z.event on`\n"))
+            for ent in ev_ents:
+                ev.add_field(name=f"{ent['emoji']} {ent['title']}", value=ent["value"](True, gc.EVENT_MULT), inline=False)
+            embeds.append(ev)
+        for emb in embeds:
+            await message.channel.send(embed=emb)
 
     async def show_points(self, message: discord.Message):
         target = next((m for m in message.mentions if not m.bot), message.author)
@@ -848,27 +874,57 @@ class Games(commands.Cog):
         await message.channel.send(f"⭐ نقاط اللعب عند {target.mention}: **{pts:,}**",
                                    allowed_mentions=discord.AllowedMentions.none())
 
+    async def _is_admin(self, member) -> bool:
+        return member.guild_permissions.manage_guild or await self.bot.is_owner(member)
+
+    async def _event_switch(self, channel, guild_id: int, on: bool):
+        was = await gc.is_event(guild_id)
+        if on == was:
+            return await channel.send("ℹ️ الفعالية " + ("شغالة بالفعل." if on else "مطفية بالفعل."), delete_after=8)
+        await gc.set_event(guild_id, on)
+        if on:
+            await channel.send(f"🎉 **بدأت الفعالية!** الدخول مجاني وكل الجوائز ×{gc.EVENT_MULT}\n"
+                               "🎪 ألعاب الفعاليات (المزاد والكراسي) صارت متاحة. اكتب `Z.Game` تشوف الألعاب.")
+        else:
+            await channel.send("✅ انتهت الفعالية، رجعت الألعاب للوضع العادي.")
+
     async def toggle_event(self, message: discord.Message, arg: Optional[str]):
-        is_admin = message.author.guild_permissions.manage_guild or await self.bot.is_owner(message.author)
         if arg is None:
-            on = await gc.is_event(message.guild.id)
+            on = await gc.is_event(message.guild.id, message.channel.id)
             return await message.channel.send(f"🎉 وضع الفعاليات: **{'شغال' if on else 'مطفي'}**")
-        if not is_admin:
+        if not await self._is_admin(message.author):
             return await message.reply("❌ هذا الأمر للإدارة فقط.", mention_author=False, delete_after=8)
         if arg in ("on", "تشغيل", "شغل", "1"):
-            await gc.set_event(message.guild.id, True)
-            await message.channel.send(f"🎉 **بدأت الفعاليات!** الدخول مجاني وكل الجوائز ×{gc.EVENT_MULT}")
+            await self._event_switch(message.channel, message.guild.id, True)
         elif arg in ("off", "ايقاف", "إيقاف", "طفي", "0"):
-            await gc.set_event(message.guild.id, False)
-            await message.channel.send("✅ انتهت الفعاليات، رجعت الألعاب للوضع العادي.")
+            await self._event_switch(message.channel, message.guild.id, False)
         else:
             await message.reply("الاستخدام: `Z.event on` أو `Z.event off`", mention_author=False, delete_after=8)
+
+    async def _event_room_words(self, message: discord.Message, content: str) -> bool:
+        """داخل روم الفعاليات (من الداشبورد): الإدارة تكتب «تشغيل» وتبدأ الفعالية فوراً، و«إيقاف» تنهيها."""
+        word = " ".join(content.split())
+        if word in EVENT_ON_WORDS:
+            on = True
+        elif word in EVENT_OFF_WORDS:
+            on = False
+        else:
+            return False
+        cfg = await gc.games_cfg(message.guild.id)
+        if not cfg.get("event_channel_id") or cfg["event_channel_id"] != message.channel.id:
+            return False
+        if not await self._is_admin(message.author):
+            return False
+        await self._event_switch(message.channel, message.guild.id, on)
+        return True
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
             return
         content = message.content.strip()
+        if content and await self._event_room_words(message, content):
+            return
         if not content[:2].lower() == "z.":
             return
         parts = content[2:].split()
@@ -888,7 +944,7 @@ class Games(commands.Cog):
             await gc.launch(message, SPECS[key], self.runners[key])
         elif name in SOLO_ALIAS:
             key = SOLO_ALIAS[name]
-            if key == "quiz" and not await gc.is_event(message.guild.id):
+            if key == "quiz" and not await gc.is_event(message.guild.id, message.channel.id):
                 wait = QUIZ_COOLDOWN - (time.time() - _quiz_last.get((message.guild.id, message.author.id), 0))
                 if wait > 0:
                     return await message.reply(f"⏳ تقدر تلعب الأسئلة مرة ثانية بعد **{int(wait // 60) + 1}** دقيقة.",
