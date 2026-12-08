@@ -311,6 +311,12 @@ class _FailoverAcquire:
 
     async def __aexit__(self, exc_type, exc, tb):
         try:
+            if exc_type is not None and issubclass(exc_type, asyncpg.exceptions.InvalidCachedStatementError):
+                # تغير شكل جدول (عمود جديد مثلاً): نمسح الاستعلامات المحفوظة بهالاتصال عشان المرة الجاية تشتغل
+                try:
+                    await self._conn.reload_schema_state()
+                except Exception:
+                    pass
             await self._pool.release(self._conn)
         finally:
             self._pool = self._conn = None
@@ -637,7 +643,10 @@ class Database:
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS welcome_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS level_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS messages_config TEXT DEFAULT '{}';",
-                "ALTER TABLE economy ALTER COLUMN credits TYPE BIGINT;",
+                # يغير النوع مرة وحدة بس: تغييره كل تشغيل كان يبطل الاستعلامات المحفوظة (InvalidCachedStatementError)
+                "DO $$ BEGIN IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_name = 'economy' "
+                "AND column_name = 'credits' AND data_type <> 'bigint') THEN "
+                "ALTER TABLE economy ALTER COLUMN credits TYPE BIGINT; END IF; END $$;",
                 "ALTER TABLE shop_members DROP CONSTRAINT IF EXISTS shop_members_pkey;",
                 "ALTER TABLE shop_members ADD COLUMN IF NOT EXISTS deputy INT DEFAULT 0;",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_members ON shop_members (asset_id, user_id);",
