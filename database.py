@@ -650,7 +650,16 @@ class Database:
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS game_points BIGINT DEFAULT 0;",
                 "CREATE TABLE IF NOT EXISTS game_events (guild_id BIGINT PRIMARY KEY, active INT DEFAULT 0);",
                 "CREATE INDEX IF NOT EXISTS idx_activity_lookup ON activity_log (guild_id, user_id, timestamp);",
-                "CREATE INDEX IF NOT EXISTS idx_tickets_lookup ON tickets (guild_id, panel_id, owner_id);"
+                "CREATE INDEX IF NOT EXISTS idx_tickets_lookup ON tickets (guild_id, panel_id, owner_id);",
+                # التزيين: مقتنيات الأعضاء + ألقاب يضيفها الإداريون + المجهّز حالياً
+                "CREATE TABLE IF NOT EXISTS user_items (guild_id BIGINT, user_id BIGINT, item_key TEXT, "
+                "acquired_at DOUBLE PRECISION DEFAULT 0, PRIMARY KEY (guild_id, user_id, item_key));",
+                "CREATE TABLE IF NOT EXISTS cosmetic_titles (id SERIAL PRIMARY KEY, guild_id BIGINT, name TEXT, "
+                "price BIGINT DEFAULT 0, created_at DOUBLE PRECISION DEFAULT 0);",
+                "CREATE INDEX IF NOT EXISTS idx_cosm_titles_guild ON cosmetic_titles (guild_id);",
+                "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_frame TEXT DEFAULT '';",
+                "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_bg TEXT DEFAULT '';",
+                "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_title INT DEFAULT 0;"
             ]
 
             for query in alter_queries:
@@ -1459,6 +1468,86 @@ class Database:
                 INSERT INTO economy (guild_id, user_id, title) VALUES ($2, $3, $1)
                 ON CONFLICT (guild_id, user_id) DO UPDATE SET title = EXCLUDED.title
             """, title_text, guild_id, user_id)
+
+    # ───────────── التزيين: إطارات / خلفيات / ألقاب ─────────────
+    MAX_COSMETIC_TITLES = 60
+
+    async def get_user_items(self, guild_id: int, user_id: int) -> set:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT item_key FROM user_items WHERE guild_id = $1 AND user_id = $2", guild_id, user_id)
+        return {r["item_key"] for r in rows}
+
+    async def buy_items(self, guild_id: int, user_id: int, keys: list, price: int) -> str:
+        """شراء ذرّي: يخصم السعر ويضيف العناصر. يرجع 'ok' أو 'funds' أو 'owned' (يملكها كلها أصلاً)."""
+        keys = list(dict.fromkeys(keys))
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await self._ensure_economy_row(conn, guild_id, user_id)
+                have = await conn.fetch(
+                    "SELECT item_key FROM user_items WHERE guild_id = $1 AND user_id = $2 AND item_key = ANY($3::text[])",
+                    guild_id, user_id, keys)
+                if len(have) >= len(keys):
+                    return "owned"
+                if price > 0:
+                    row = await conn.fetchrow(
+                        "UPDATE economy SET credits = credits - $1::bigint "
+                        "WHERE guild_id = $2 AND user_id = $3 AND credits >= $1::bigint RETURNING credits",
+                        price, guild_id, user_id)
+                    if row is None:
+                        return "funds"
+                now = time.time()
+                await conn.executemany(
+                    "INSERT INTO user_items (guild_id, user_id, item_key, acquired_at) VALUES ($1, $2, $3, $4) "
+                    "ON CONFLICT DO NOTHING", [(guild_id, user_id, k, now) for k in keys])
+        return "ok"
+
+    async def set_equipped(self, guild_id: int, user_id: int, slot: str, value):
+        """slot: frame | bg | title"""
+        col = {"frame": "eq_frame", "bg": "eq_bg", "title": "eq_title"}[slot]
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                f"INSERT INTO economy (guild_id, user_id, {col}) VALUES ($1, $2, $3) "
+                f"ON CONFLICT (guild_id, user_id) DO UPDATE SET {col} = EXCLUDED.{col}", guild_id, user_id, value)
+
+    async def list_cosmetic_titles(self, guild_id: int) -> list:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            rows = await conn.fetch("SELECT id, name, price FROM cosmetic_titles WHERE guild_id = $1 ORDER BY price, id", guild_id)
+        return [dict(r) for r in rows]
+
+    async def get_cosmetic_title(self, guild_id: int, title_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            row = await conn.fetchrow("SELECT id, name, price FROM cosmetic_titles WHERE guild_id = $1 AND id = $2", guild_id, title_id)
+        return dict(row) if row else None
+
+    async def add_cosmetic_title(self, guild_id: int, name: str, price: int):
+        """يرجع id اللقب، أو None إذا وصل الحد الأقصى."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            n = await conn.fetchval("SELECT count(*) FROM cosmetic_titles WHERE guild_id = $1", guild_id)
+            if n >= self.MAX_COSMETIC_TITLES:
+                return None
+            return await conn.fetchval(
+                "INSERT INTO cosmetic_titles (guild_id, name, price, created_at) VALUES ($1, $2, $3, $4) RETURNING id",
+                guild_id, name, price, time.time())
+
+    async def update_cosmetic_title(self, guild_id: int, title_id: int, name: str, price: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            await conn.execute("UPDATE cosmetic_titles SET name = $1, price = $2 WHERE guild_id = $3 AND id = $4",
+                               name, price, guild_id, title_id)
+
+    async def delete_cosmetic_title(self, guild_id: int, title_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("DELETE FROM cosmetic_titles WHERE guild_id = $1 AND id = $2", guild_id, title_id)
+                await conn.execute("DELETE FROM user_items WHERE guild_id = $1 AND item_key = $2", guild_id, f"title:{title_id}")
+                await conn.execute("UPDATE economy SET eq_title = 0 WHERE guild_id = $1 AND eq_title = $2", guild_id, title_id)
 
     async def add_auto_response(self, guild_id: int, trigger: str, response: str):
         await self._ensure_connection()

@@ -8,3 +8,4 @@ psycopg2-binary
 asyncpg
 yt-dlp
 Pillow
+# numpy: للتوليد فقط (tools/make_backgrounds.py)، البوت نفسه ما يحتاجه
