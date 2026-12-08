@@ -107,9 +107,10 @@ def remove_player(session: Session, user_id: int):
 CATALOG: Dict[str, dict] = {}
 
 
-def catalog(key: str, section: str, emoji: str, title: str, value):
-    """section: solo / group / event.  value(event: bool, mult: int) -> نص الوصف."""
-    CATALOG[key] = dict(key=key, section=section, emoji=emoji, title=title, value=value)
+def catalog(key: str, section: str, emoji: str, title: str, value, cmd=None, desc: Optional[str] = None):
+    """section: solo / group / event.  value(event: bool, mult: int) -> نص الأسعار.
+    cmd = (أمر إنجليزي، أمر عربي) للقائمة المختصرة، desc = شرح اللعبة (يظهر بزر 📖)."""
+    CATALOG[key] = dict(key=key, section=section, emoji=emoji, title=title, value=value, cmd=cmd, desc=desc)
 
 
 def info(fee: int, win: int, cmd: str, extra: str = ""):
@@ -126,6 +127,12 @@ def info(fee: int, win: int, cmd: str, extra: str = ""):
 
 # ═══════════════════════════ ثريدات الألعاب ═══════════════════════════
 _threads: Dict[int, Session] = {}
+
+
+def wants_thread(spec: dict, session: Session, channel) -> bool:
+    """ثريد اختياري: الألعاب متعددة الرسائل (multi) تنلعب داخل ثريد، إلا بالفعاليات أو لو الأمر انكتب داخل ثريد.
+    (الألعاب اللي تحتاج ثريد دايماً تستخدم spec["thread"] بدل هذا.)"""
+    return bool(spec.get("multi")) and not session.event and not isinstance(channel, discord.Thread)
 
 
 async def make_thread(session: Session, msg: discord.Message, name: str) -> Optional[discord.Thread]:
@@ -340,7 +347,7 @@ class LobbyView(discord.ui.View):
     def embed(self, started: bool = False) -> discord.Embed:
         s, sp = self.session, self.spec
         mult = EVENT_MULT if s.event else 1
-        emb = discord.Embed(title=f"{sp['emoji']} {sp['title']}", description=sp["desc"], color=discord.Color.blurple())
+        emb = discord.Embed(title=f"{sp['emoji']} {sp['title']}", color=discord.Color.blurple())
         emb.add_field(name="💰 الدخول", value="مجاني 🎉" if s.event else money(sp["fee"]), inline=True)
         emb.add_field(name="🏆 الجائزة", value=sp["prize"](mult), inline=True)
         emb.add_field(name=f"👥 اللاعبين ({len(s.players)}/{self.max_players})",
@@ -395,9 +402,11 @@ class LobbyView(discord.ui.View):
             except discord.HTTPException:
                 pass
         run_ch, parent = channel, None
-        if self.spec.get("thread"):
+        required = bool(self.spec.get("thread"))
+        host = self.message.channel if self.message else channel
+        if required or wants_thread(self.spec, s, host):
             th = await make_thread(s, self.message, f"{self.spec['emoji']} {self.spec['title']}") if self.message else None
-            if th is None:
+            if th is None and required:
                 await refund_entries(s)
                 release(s)
                 if self.message:
@@ -408,12 +417,13 @@ class LobbyView(discord.ui.View):
                     except discord.HTTPException:
                         pass
                 return
-            run_ch, parent = th, self.message.channel
-            try:
-                await th.send(" ".join(m.mention for m in s.players.values())
-                              + "\n🔇 **الثريد للاعبين فقط** — أي أحد غير المشاركين تنحذف رسالته.")
-            except discord.HTTPException:
-                pass
+            if th is not None:     # الثريد الاختياري: لو فشل إنشاؤه تكمل اللعبة بالروم عادي
+                run_ch, parent = th, self.message.channel
+                try:
+                    await th.send(" ".join(m.mention for m in s.players.values())
+                                  + "\n🔇 **الثريد للاعبين فقط** — أي أحد غير المشاركين تنحذف رسالته.")
+                except discord.HTTPException:
+                    pass
         asyncio.create_task(_run_safely(self.runner, s, run_ch, parent))
 
     @discord.ui.button(label="انضمام", style=discord.ButtonStyle.success, emoji="🎮")
@@ -460,6 +470,12 @@ class LobbyView(discord.ui.View):
         await interaction.response.defer()
         await self._cancel("❌ تم إلغاء اللعبة.")
 
+    @discord.ui.button(label="شرح", style=discord.ButtonStyle.secondary, emoji="📖")
+    async def howto(self, interaction: discord.Interaction, button: discord.ui.Button):
+        sp = self.spec
+        emb = discord.Embed(title=f"📖 {sp['emoji']} {sp['title']}", description=sp["desc"], color=discord.Color.blurple())
+        await interaction.response.send_message(embed=emb, ephemeral=True)
+
     async def on_timeout(self):
         if self.started:
             return
@@ -500,7 +516,29 @@ async def launch_solo(message: discord.Message, spec: dict, runner):
             release(session)
             return await message.reply(f"❌ رصيدك ما يكفي. الدخول: **{money(fee)}**", mention_author=False, delete_after=10)
         session.entry_paid[message.author.id] = fee
-    asyncio.create_task(_run_safely(runner, session, message.channel))
+    run_ch = message.channel
+    if wants_thread(spec, session, message.channel):     # اللعبة متعددة الرسائل → ثريد (لو فشل ننلعب بالروم)
+        title = f"{spec['emoji']} {spec['title']}"
+        start = th = None
+        try:
+            start = await message.channel.send(f"{title} — {message.author.mention}\n🧵 تنلعب داخل الثريد 👇",
+                                               allowed_mentions=discord.AllowedMentions.none())
+        except discord.HTTPException:
+            pass
+        if start is not None:
+            th = await make_thread(session, start, title)
+            if th is None:
+                try:
+                    await start.delete()
+                except discord.HTTPException:
+                    pass
+        if th is not None:
+            run_ch = th
+            try:
+                await th.send(f"{message.author.mention} 🧵 العب هنا — الثريد لك بس.")
+            except discord.HTTPException:
+                pass
+    asyncio.create_task(_run_safely(runner, session, run_ch))
 
 
 async def setup(bot):

@@ -29,7 +29,7 @@ MAFIA_NIGHT, MAFIA_DAY, MAFIA_VOTE, MAFIA_MAX_ROUNDS = 40, 60, 40, 8
 
 SPECS = {
     "roulette": dict(
-        key="roulette", title="الروليت الروسي", emoji="🔫", fee=100, min=2, max=2, max_event=2,
+        key="roulette", ar="الروليت", title="الروليت الروسي", emoji="🔫", fee=100, min=2, max=2, max_event=2,
         thread=True, auto_full=True,
         aliases={"roulette", "روليت", "الروليت", "روليت_روسي", "الروليت_الروسي"},
         desc=(f"لاعبين اثنين ومسدس بـ{ROULETTE_CHAMBERS} خانات وفيه رصاصة وحدة.\n"
@@ -37,14 +37,14 @@ SPECS = {
               "اللي تجيه الرصاصة يخسر."),
         prize=lambda m: f"{gc.money(ROULETTE_WIN * m)} للناجي"),
     "outsider": dict(
-        key="outsider", title="من برا السالفة؟", emoji="🕵️", fee=60, min=3, max=10, max_event=20, thread=True,
+        key="outsider", ar="برا", title="من برا السالفة؟", emoji="🕵️", fee=60, min=3, max=10, max_event=20, thread=True,
         aliases={"outsider", "برا", "برا_السالفة", "من_برا_السالفة", "السالفة", "spy"},
         desc=("الكل يعرف الكلمة السرية إلا واحد (**برا السالفة**) يعرف التصنيف بس. "
               "تناقشون وتوصفون الكلمة بدون ما تقولونها صريحة، وبعدين تصوتون على اللي تشكون فيه.\n"
               "الدخيل لو انكشف يقدر ينقذ نفسه بتخمين الكلمة!"),
         prize=lambda m: f"{gc.money(OUT_TEAM * m)} لكل واحد من الفريق لو كشفوه • {gc.money(OUT_SOLO * m)} للدخيل لو نجا"),
     "mafia": dict(
-        key="mafia", title="مافيا", emoji="🔪", fee=80, min=5, max=12, max_event=20, thread=True,
+        key="mafia", ar="مافيا", title="مافيا", emoji="🔪", fee=80, min=5, max=12, max_event=20, thread=True,
         aliases={"mafia", "مافيا"},
         desc=("🔪 المافيا تقتل بالليل، 🩺 الدكتور ينقذ، 🔍 المحقق يكشف، والباقي مواطنين.\n"
               "بالنهار تناقشون وتصوتون على من تشكون فيه. المواطنين يفوزون لو انكشفت كل المافيا، "
@@ -67,7 +67,7 @@ def _register_catalog():
                         f"🏆 {sp['prize'](1)}")
             players = f"{sp['min']} لاعبين" if sp["min"] == maxp else f"{sp['min']}-{maxp} لاعبين"
             return f"{head}\n🧵 تنلعب داخل ثريد • `{cmd}` ({players})"
-        gc.catalog(sp["key"], "group", sp["emoji"], sp["title"], value)
+        gc.catalog(sp["key"], "group", sp["emoji"], sp["title"], value, cmd=(sp["key"], sp["ar"]), desc=sp["desc"])
 
 
 _register_catalog()

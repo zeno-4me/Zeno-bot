@@ -29,26 +29,26 @@ CHAIRS_PRIZES = [400, 150, 75]            # المركز الأول / الثان
 
 SPECS = {
     "tf": dict(
-        key="tf", title="صح أو خطأ", emoji="✅", fee=40, min=2, max=12, max_event=30,
+        key="tf", ar="صح", multi=True, title="صح أو خطأ", emoji="✅", fee=40, min=2, max=12, max_event=30,
         aliases={"tf", "صح", "صح_او_خطأ", "صح_أو_خطأ", "صحغلط"},
         desc=(f"{TF_ROUNDS} جولات. كل جولة سؤال: صح أو خطأ؟ ({TF_TIME} ثانية). الغلطان أو اللي ما جاوب يطلع.\n"
               f"✅ كل جولة تنجو فيها تربح جائزة صغيرة، والناجين لين آخر الجولات يقتسمون الجائزة الكبيرة."),
         prize=lambda m: f"{gc.money(TF_ROUND_PRIZE * m)} لكل جولة تنجو فيها + {gc.money(TF_FINAL * m)} للناجين بالنهاية"),
     "chain": dict(
-        key="chain", title="كلمة بآخر حرف", emoji="🔗", fee=40, min=2, max=8, max_event=20,
+        key="chain", ar="سلسلة", multi=True, title="كلمة بآخر حرف", emoji="🔗", fee=40, min=2, max=8, max_event=20,
         aliases={"chain", "سلسلة", "سلسلة_الكلمات", "اخر_حرف", "آخر_حرف", "كلمة_بآخر_حرف"},
         desc=("كل واحد بدوره يكتب **كلمة** تبدأ بآخر حرف من الكلمة اللي قبله، وما تتكرر كلمة. "
               "الوقت يقل مع الوقت، ومن يتأخر أو يغلط يطلع. آخر واحد يبقى يفوز."),
         prize=lambda m: f"{gc.money(CHAIN_PRIZE * m)} للفائز"),
     "auction": dict(
-        key="auction", title="المزاد", emoji="🔨", fee=0, min=2, max=10, max_event=30, event_only=True,
+        key="auction", ar="المزاد", title="المزاد", emoji="🔨", fee=0, min=2, max=10, max_event=30, event_only=True,
         aliases={"auction", "مزاد", "المزاد"},
         desc=(f"{AUCTION_ITEMS} صناديق غامضة تنباع بالمزاد. تزايد بكريدتك، وأعلى مزايد ياخذ الصندوق ويدفع سعره. "
               "نوع الصندوق يلمّح لقيمته (🥉 < 🥈 < 🥇) والقيمة الحقيقية تنكشف بعد البيع.\n"
               "⚠️ لو دفعت أكثر من قيمته تخسر!"),
         prize=lambda m: f"صناديق بقيمة {gc.money(80 * m)} – {gc.money(1200 * m)}"),
     "chairs": dict(
-        key="chairs", title="الكراسي", emoji="🪑", fee=0, min=3, max=15, max_event=20, event_only=True,
+        key="chairs", ar="الكراسي", title="الكراسي", emoji="🪑", fee=0, min=3, max=15, max_event=20, event_only=True,
         aliases={"chairs", "كراسي", "الكراسي"},
         desc=("الموسيقى شغالة… وفجأة توقف! اضغط كرسي بسرعة. الكراسي أقل من اللاعبين بواحد، "
               "واللي ما يلقى كرسي يطلع. آخر واحد يبقى يفوز."),
@@ -71,8 +71,10 @@ def _register_catalog():
             else:
                 head = (f"💰 الدخول: **{gc.money(sp['fee'])}** • ❌ لو خسرت: **−{gc.money(sp['fee'])}** • "
                         f"🏆 {sp['prize'](1)}")
-            return f"{head}\n`{cmd}` ({sp['min']}-{maxp} لاعبين)"
-        gc.catalog(sp["key"], "event" if sp.get("event_only") else "group", sp["emoji"], sp["title"], value)
+            thread = "\n🧵 تنلعب داخل ثريد" if sp.get("multi") and not event else ""
+            return f"{head}\n`{cmd}` ({sp['min']}-{maxp} لاعبين){thread}"
+        gc.catalog(sp["key"], "event" if sp.get("event_only") else "group", sp["emoji"], sp["title"], value,
+                   cmd=(sp["key"], sp["ar"]), desc=sp["desc"])
 
 
 _register_catalog()

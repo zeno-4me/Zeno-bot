@@ -12,6 +12,7 @@ try:
     from cogs.dash_shortcuts import open_shortcuts
     from cogs.dash_messages import open_messages
     from cogs.dash_shop import open_shop
+    from cogs.dash_decor import open_decor
     from cogs.dash_games import open_games
     from cogs.dash_admin import open_admin
 except ImportError:  # لو الكوجز في نفس مجلد المشروع
@@ -21,6 +22,7 @@ except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_shortcuts import open_shortcuts
     from dash_messages import open_messages
     from dash_shop import open_shop
+    from dash_decor import open_decor
     from dash_games import open_games
     from dash_admin import open_admin
 
@@ -372,6 +374,7 @@ SECTIONS = [
     ("⚡ الاختصارات", "ردود تلقائية: إضافة وتعديل وحذف", "⚡", "shortcuts"),
     ("💬 الرسائل التلقائية", "تنبيهات الحماية والتحذيرات والعقوبات", "💬", "messages"),
     ("🛒 المتجر", "رتبة إنشاء رتب العائلات والكلانات والرتب الخاصة", "🛒", "shop"),
+    ("🎨 التزيين", "ألقاب المتجر (الإطارات والخلفيات جاهزة) وأسعارها", "🎨", "decor"),
     ("🎮 الألعاب", "رومات الألعاب وروم الفعاليات", "🎮", "games"),
     ("🛡️ الحماية والتعديل الآلي", "الروابط والدعوات والكلمات وتحويل السوشل", "🛡️", "automod"),
     ("👮 الإدارة", "الرتب الإدارية، تخصيص الأوامر، اختصارات نصية، سجلات السيرفر", "👮", "admin"),
@@ -396,6 +399,8 @@ class DashboardSelectMenu(discord.ui.Select):
             await open_messages(interaction, show_main)
         elif sel == "shop":
             await open_shop(interaction, show_main)
+        elif sel == "decor":
+            await open_decor(interaction, show_main)
         elif sel == "games":
             await open_games(interaction, show_main)
         elif sel == "automod":

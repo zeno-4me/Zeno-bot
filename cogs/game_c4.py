@@ -38,9 +38,10 @@ def _gc_catalog():
             lv_ev = " • ".join(f"{c['emoji']} {c['name']} ← {gc.money(c['win'] * mult)}" for c in C4_LEVELS.values())
             return f"3 مستويات (دخول مجاني 🎉): {lv_ev}\n`Z.c4` ثم اختر المستوى"
         return f"3 مستويات (لو خسرت تخسر الدخول):\n{lv}\n`Z.c4` ثم اختر المستوى"
-    gc.catalog("c4bot", "solo", "🔴", "اربعة في صف ضد البوت", solo)
+    desc = "حط قطعتك بعمود وحاول تكوّن 4 قطع متتالية (أفقي أو عمودي أو قطري) قبل خصمك."
+    gc.catalog("c4bot", "solo", "🔴", "اربعة في صف ضد البوت", solo, cmd=("c4", "اربعة"), desc=desc)
     gc.catalog("c4pvp", "group", "🔴", "اربعة في صف ضد لاعب",
-               gc.info(C4_PVP["fee"], C4_PVP["win"], "Z.c4 أو Z.c4 @عضو"))
+               gc.info(C4_PVP["fee"], C4_PVP["win"], "Z.c4 أو Z.c4 @عضو"), cmd=("c4", "اربعة"), desc=desc)
 
 
 _gc_catalog()

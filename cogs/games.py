@@ -1,6 +1,6 @@
 """
 الألعاب (أوامر بالبريفكس Z.):
-    Z.Game            ← قائمة الألعاب
+    Z.Game            ← قائمة مختصرة (اسم + أمر عربي/إنجليزي) + زر 📖 للشرح
     Z.xo [@عضو]       ← XO: ضد لاعب، أو ضد البوت (مبتدئ / عادي / مستحيل)
     Z.rps             ← ✂️ حجر ورقة مقص (فردي)
     Z.guess           ← 🔢 تخمين الرقم (فردي)
@@ -40,17 +40,17 @@ WORDS_MAX_ROUNDS, WORDS_TO_WIN, WORDS_PRIZE = 5, 3, 250   # حرب الكلما�
 
 SPECS = {
     "fast": dict(
-        key="fast", title="من الأسرع؟", emoji="⚡", fee=30, min=2, max=10, max_event=30,
+        key="fast", ar="الاسرع", multi=True, title="من الأسرع؟", emoji="⚡", fee=30, min=2, max=10, max_event=30,
         aliases={"fast", "الاسرع", "الأسرع", "اسرع", "أسرع"},
         desc=f"{FAST_ROUNDS} جولات. يظهر زر أخضر بعد وقت عشوائي، والأسرع يضغطه يربح الجولة.\n⚠️ لا تضغط قبل ما يظهر!",
         prize=lambda m: f"{gc.money(FAST_PRIZE * m)} لكل جولة"),
     "math": dict(
-        key="math", title="تحدي الحساب", emoji="🧮", fee=40, min=2, max=10, max_event=30,
+        key="math", ar="الحساب", multi=True, title="تحدي الحساب", emoji="🧮", fee=40, min=2, max=10, max_event=30,
         aliases={"math", "حساب", "الحساب", "رياضيات"},
         desc=f"{MATH_ROUNDS} مسائل بالتدريج من السهل للصعب. اكتب الجواب بالشات، والأسرع بإجابة صح يربح الجولة.",
         prize=lambda m: f"{gc.money(MATH_PRIZE * m)} لكل جولة"),
     "words": dict(
-        key="words", title="حرب الكلمات", emoji="⌨️", fee=50, min=2, max=8, max_event=30,
+        key="words", ar="الكلمات", multi=True, title="حرب الكلمات", emoji="⌨️", fee=50, min=2, max=8, max_event=30,
         aliases={"words", "كلمات", "الكلمات", "حرب", "اسرع_كاتب"},
         desc=f"يظهر نص والأسرع يكتبه **مثل ما هو** يربح الجولة. أول واحد يفوز بـ{WORDS_TO_WIN} جولات (حتى {WORDS_MAX_ROUNDS} جولات) يربح الجائزة.",
         prize=lambda m: f"{gc.money(WORDS_PRIZE * m)} للفائز"),
@@ -60,6 +60,8 @@ ALIAS_TO_KEY = {a: k for k, sp in SPECS.items() for a in sp["aliases"]}
 LINES = [(0, 1, 2), (3, 4, 5), (6, 7, 8), (0, 3, 6), (1, 4, 7), (2, 5, 8), (0, 4, 8), (2, 4, 6)]
 X, O = "❌", "⭕"
 XO_TITLE = "XO"
+XO_AR = "اكس_او"
+XO_DESC = "ثلاث علامات بصف (أفقي أو عمودي أو قطري) تفوز."
 
 # XO: ضد لاعب + ضد البوت بثلاث مستويات (الأرقام = المبلغ الإجمالي اللي يوصل للفائز، وبالفعاليات الدخول مجاني والجائزة ×3)
 XO_PVP = dict(fee=50, win=90)
@@ -417,17 +419,17 @@ QUIZ_COOLDOWN = 300                            # ثواني بين كل جولة
 
 SOLO_SPECS = {
     "rps": dict(
-        key="rps", title="حجر ورقة مقص", emoji="✂️", fee=RPS_FEE,
+        key="rps", ar="حجر", title="حجر ورقة مقص", emoji="✂️", fee=RPS_FEE,
         aliases={"rps", "حجر", "مقص", "حجرة"},
         desc="اختر حجر أو ورقة أو مقص ضد البوت. فوز يضاعف رهانك، وتعادل يرجّعه.",
         prize=lambda m: f"{gc.money(RPS_WIN * m)} عند الفوز"),
     "guess": dict(
-        key="guess", title="تخمين الرقم", emoji="🔢", fee=GUESS_FEE,
+        key="guess", ar="تخمين", multi=True, title="تخمين الرقم", emoji="🔢", fee=GUESS_FEE,
         aliases={"guess", "خمن", "تخمين", "رقم"},
         desc=f"البوت اختار رقم من 1 إلى {GUESS_MAX}، عندك {GUESS_TRIES} محاولات وأقول لك أعلى أو أقل. كل ما خمنت أسرع الجائزة أكبر.",
         prize=lambda m: f"من {gc.money(GUESS_PAYOUT[6] * m)} إلى {gc.money(GUESS_PAYOUT[1] * m)}"),
     "quiz": dict(
-        key="quiz", title="أسئلة سريعة", emoji="❓", fee=0,
+        key="quiz", ar="اسئلة", multi=True, title="أسئلة سريعة", emoji="❓", fee=0,
         aliases={"quiz", "اسئلة", "أسئلة", "سؤال"},
         desc=f"{QUIZ_QUESTIONS} أسئلة ثقافة عامة، {QUIZ_TIME} ثانية لكل سؤال. كل إجابة صح تربحك، وكل غلط يخصم منك.",
         prize=lambda m: f"+{gc.money(QUIZ_RIGHT * m)} لكل صح" + ("" if m > 1 else f" • −{gc.money(QUIZ_WRONG)} لكل غلط")),
@@ -539,11 +541,27 @@ class PressView(discord.ui.View):
         await interaction.response.defer()
 
 
+class GamesHelpView(discord.ui.View):
+    """زر 📖 تحت قائمة الألعاب. دائم (custom_id ثابت) فيشتغل حتى بعد إعادة تشغيل البوت."""
+
+    def __init__(self, cog):
+        super().__init__(timeout=None)
+        self.cog = cog
+
+    @discord.ui.button(label="شرح الألعاب", emoji="📖", style=discord.ButtonStyle.primary, custom_id="zeno:games_help")
+    async def book(self, interaction: discord.Interaction, button: discord.ui.Button):
+        await self.cog.send_details(interaction)
+
+
 class Games(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
+        self.help_view = GamesHelpView(self)
         self.runners = {"fast": self.run_fast, "math": self.run_math, "words": self.run_words}
         self.solo_runners = {"rps": self.run_rps, "guess": self.run_guess, "quiz": self.run_quiz}
+
+    async def cog_load(self):
+        self.bot.add_view(self.help_view)
 
     # ───────────── XO ─────────────
     async def start_xo(self, message: discord.Message):
@@ -814,13 +832,52 @@ class Games(commands.Cog):
                            allowed_mentions=discord.AllowedMentions.none())
 
     # ───────────── قائمة / نقاط / فعاليات ─────────────
+    # ───────────── قائمة الألعاب: مختصرة (اسم + أمر عربي/إنجليزي) والشرح داخل زر 📖 ─────────────
+    @staticmethod
+    def _cmd_line(emoji: str, title: str, en: str, ar: str) -> str:
+        return f"{emoji} **{title}** — `Z.{en}` • `Z.{ar}`"
+
     async def send_list(self, message: discord.Message):
         event = await gc.is_event(message.guild.id, message.channel.id)
+        L = self._cmd_line
+        solo = [L(X + O, "XO ضد البوت", "xo", XO_AR)]
+        solo += [L(sp["emoji"], sp["title"], sp["key"], sp["ar"]) for sp in SOLO_SPECS.values()]
+        group = [L(X + O, "XO ضد لاعب", "xo", XO_AR)]
+        group += [L(sp["emoji"], sp["title"], sp["key"], sp["ar"]) for sp in SPECS.values()]
+        events = []
+        buckets = {"solo": solo, "group": group, "event": events}
+        for ent in gc.CATALOG.values():
+            en, ar = ent.get("cmd") or (ent["key"], ent["key"])
+            buckets[ent["section"]].append(L(ent["emoji"], ent["title"], en, ar))
+
+        emb = discord.Embed(title="🎮 ألعاب زينو", color=discord.Color.blurple(),
+                            description="🎉 **وضع الفعاليات شغال**" if event else None)
+        emb.add_field(name="🎯 الفردية", value="\n".join(solo), inline=False)
+        emb.add_field(name="👥 الجماعية", value="\n".join(group), inline=False)
+        if events:
+            emb.add_field(name="🎪 الفعاليات (وقت الفعالية بس)", value="\n".join(events), inline=False)
+        emb.add_field(name="⭐ نقاط اللعب", value="`Z.points` • `Z.نقاط`", inline=False)
+        emb.set_footer(text="📖 اضغط الزر تحت لشرح الألعاب والأسعار")
+        await message.channel.send(embed=emb, view=self.help_view)
+
+    async def send_details(self, interaction: discord.Interaction):
+        """زر 📖: الشرح الكامل لكل لعبة (يظهر لك بس)."""
+        await interaction.response.defer(ephemeral=True)
+        if not interaction.guild_id:
+            return
+        event = await gc.is_event(interaction.guild_id, interaction.channel_id)
+        for emb in self._detail_embeds(event):
+            await interaction.followup.send(embed=emb, ephemeral=True)
+
+    def _detail_embeds(self, event: bool) -> list:
         mult = gc.EVENT_MULT if event else 1
         banner = "🎉 **وضع الفعاليات شغال:** دخول مجاني وجوائز ×3\n\n" if event else ""
 
         def cmd(sp):
-            return f"Z.{sorted(sp['aliases'] & {sp['key']})[0]}"
+            return f"Z.{sp['key']} • Z.{sp['ar']}"
+
+        def note(sp):
+            return "\n🧵 تنلعب داخل ثريد" if sp.get("multi") and not event else ""
 
         def head(fee, prize_text):
             if event:
@@ -829,44 +886,56 @@ class Games(commands.Cog):
                 return f"💰 الدخول: **مجاني** • 🏆 {prize_text}"
             return f"💰 الدخول: **{gc.money(fee)}** • ❌ لو خسرت: **−{gc.money(fee)}** • 🏆 الفوز: **{prize_text}**"
 
+        def put(emb, ent_or_sp, value):
+            emb.add_field(name=f"{ent_or_sp['emoji']} {ent_or_sp['title']}", value=value[:1024], inline=False)
+
         # ───────── 🎯 الفردية ─────────
-        solo = discord.Embed(title="🎯 الألعاب الفردية", color=discord.Color.green(),
-                             description=banner + "# 🎯 الألعاب الفردية\nالعب ضد البوت لحالك:")
+        solo = discord.Embed(title="📖 الألعاب الفردية", color=discord.Color.green(), description=banner or None)
         xo_lv = "\n".join(f"{c['emoji']} {c['name']}: دخول {'مجاني' if event else gc.money(c['fee'])} ← فوز **{gc.money(c['win'] * mult)}**"
                           for c in XO_LEVELS.values())
-        solo.add_field(name=f"{X}{O} XO ضد البوت", value=f"3 مستويات (لو خسرت تخسر الدخول):\n{xo_lv}\n`Z.xo` ثم اختر المستوى", inline=False)
+        put(solo, dict(emoji=X + O, title="XO ضد البوت"),
+            f"{XO_DESC}\n3 مستويات (لو خسرت تخسر الدخول):\n{xo_lv}\n`Z.xo` • `Z.{XO_AR}` ثم اختر المستوى")
         for sp in SOLO_SPECS.values():
-            solo.add_field(name=f"{sp['emoji']} {sp['title']}",
-                           value=f"{head(sp['fee'], sp['prize'](mult))}\n`{cmd(sp)}`", inline=False)
+            put(solo, sp, f"{sp['desc']}\n{head(sp['fee'], sp['prize'](mult))}\n`{cmd(sp)}`{note(sp)}")
         for ent in gc.CATALOG.values():
             if ent["section"] == "solo":
-                solo.add_field(name=f"{ent['emoji']} {ent['title']}", value=ent["value"](event, mult), inline=False)
+                put(solo, ent, (f"{ent['desc']}\n" if ent.get("desc") else "") + ent["value"](event, mult))
 
         # ───────── 👥 الجماعية ─────────
-        multi = discord.Embed(title="👥 الألعاب الجماعية", color=discord.Color.blurple(),
-                              description=banner + "# 👥 الألعاب الجماعية\nالعب مع الأعضاء:")
-        multi.add_field(name=f"{X}{O} XO ضد لاعب",
-                        value=f"{head(XO_PVP['fee'], gc.money(XO_PVP['win'] * mult))}\n`Z.xo` أو `Z.xo @عضو`", inline=False)
+        multi = discord.Embed(title="📖 الألعاب الجماعية", color=discord.Color.blurple(), description=banner or None)
+        put(multi, dict(emoji=X + O, title="XO ضد لاعب"),
+            f"{XO_DESC}\n{head(XO_PVP['fee'], gc.money(XO_PVP['win'] * mult))}\n`Z.xo` أو `Z.xo @عضو`")
         for sp in SPECS.values():
             maxp = sp["max_event"] if event else sp["max"]
-            multi.add_field(name=f"{sp['emoji']} {sp['title']}",
-                            value=f"{head(sp['fee'], sp['prize'](mult))}\n`{cmd(sp)}` ({sp['min']}-{maxp} لاعبين)", inline=False)
+            put(multi, sp, f"{sp['desc']}\n{head(sp['fee'], sp['prize'](mult))}\n`{cmd(sp)}` ({sp['min']}-{maxp} لاعبين){note(sp)}")
         for ent in gc.CATALOG.values():
             if ent["section"] == "group":
-                multi.add_field(name=f"{ent['emoji']} {ent['title']}", value=ent["value"](event, mult), inline=False)
+                put(multi, ent, (f"{ent['desc']}\n" if ent.get("desc") else "") + ent["value"](event, mult))
         multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة تلعبها.", inline=False)
 
         embeds = [solo, multi]
         # ───────── 🎪 الفعاليات ─────────
         ev_ents = [e for e in gc.CATALOG.values() if e["section"] == "event"]
         if ev_ents:
-            ev = discord.Embed(title="🎪 ألعاب الفعاليات فقط", color=discord.Color.gold(),
-                               description="# 🎪 ألعاب الفعاليات\n" + ("" if event else "تشتغل بس لما تفعّل الإدارة الفعاليات بـ `Z.event on`\n"))
+            ev = discord.Embed(title="📖 ألعاب الفعاليات فقط", color=discord.Color.gold(),
+                               description="" if event else "تشتغل بس لما تفعّل الإدارة الفعاليات بـ `Z.event on`")
             for ent in ev_ents:
-                ev.add_field(name=f"{ent['emoji']} {ent['title']}", value=ent["value"](True, gc.EVENT_MULT), inline=False)
+                put(ev, ent, (f"{ent['desc']}\n" if ent.get("desc") else "") + ent["value"](True, gc.EVENT_MULT))
             embeds.append(ev)
+
+        # حد ديسكورد: 6000 حرف للإمبد الواحد → نقسم الطويل نصفين
+        out = []
         for emb in embeds:
-            await message.channel.send(embed=emb)
+            if len(emb) <= 5500:
+                out.append(emb)
+                continue
+            half = len(emb.fields) // 2
+            first = discord.Embed(title=emb.title, color=emb.color, description=emb.description)
+            second = discord.Embed(title=f"{emb.title} (تابع)", color=emb.color)
+            for i, f in enumerate(emb.fields):
+                (first if i < half else second).add_field(name=f.name, value=f.value, inline=False)
+            out += [first, second]
+        return out
 
     async def show_points(self, message: discord.Message):
         target = next((m for m in message.mentions if not m.bot), message.author)
@@ -933,7 +1002,7 @@ class Games(commands.Cog):
         name = parts[0].lower()
         if name in LIST_ALIASES:
             await self.send_list(message)
-        elif name == "xo":
+        elif name in ("xo", XO_AR, "اكسو"):
             await self.start_xo(message)
         elif name in ("points", "نقاط", "نقاطي"):
             await self.show_points(message)
