@@ -856,7 +856,7 @@ class Games(commands.Cog):
         emb.add_field(name="👥 الجماعية", value="\n".join(group), inline=False)
         if events:
             emb.add_field(name="🎪 الفعاليات (وقت الفعالية بس)", value="\n".join(events), inline=False)
-        emb.add_field(name="⭐ نقاط اللعب", value="`Z.points` • `Z.نقاط`", inline=False)
+        emb.add_field(name="⭐ نقاط اللعب", value="`Z.points` • `Z.نقاط` — افتح بها بكجات الألقاب من `/packs` 🎁", inline=False)
         emb.set_footer(text="📖 اضغط الزر تحت لشرح الألعاب والأسعار")
         await message.channel.send(embed=emb, view=self.help_view)
 
@@ -911,7 +911,7 @@ class Games(commands.Cog):
         for ent in gc.CATALOG.values():
             if ent["section"] == "group":
                 put(multi, ent, (f"{ent['desc']}\n" if ent.get("desc") else "") + ent["value"](event, mult))
-        multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة تلعبها.", inline=False)
+        multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة تلعبها، وتفتح بها بكجات الألقاب من `/packs` 🎁", inline=False)
 
         embeds = [solo, multi]
         # ───────── 🎪 الفعاليات ─────────

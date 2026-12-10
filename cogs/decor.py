@@ -20,6 +20,11 @@ try:
 except ImportError:                       # تشغيل من داخل المجلد
     import profile_art as pa
 
+try:
+    from cogs import pack_titles as pt
+except ImportError:
+    import pack_titles as pt
+
 _RENDER_SEM = asyncio.Semaphore(3)
 PAGE = 25
 
@@ -126,6 +131,9 @@ async def build_info(client, guild: discord.Guild, member: discord.Member, want_
 
 
 async def title_text(guild_id: int, title_id: int, legacy: str = "") -> str:
+    ptl = pt.by_title_id(title_id)
+    if ptl:
+        return ptl["name"]
     st = pa.set_by_title_id(title_id)
     if st:
         return st["title"]
@@ -301,6 +309,14 @@ class DecorView(discord.ui.View):
                     if st["title"] and f"set:{st['key']}" in it:
                         v = str(pa.set_title_id(st["key"]))
                         out.append(discord.SelectOption(label=st["title"][:100], value=v, emoji="🎁", default=self.sel.get("title") == v))
+                owned_pt = [pt.TITLE_BY_N[int(k.split(":", 1)[1])] for k in it
+                            if k.startswith("ptitle:") and k.split(":", 1)[1].isdigit() and int(k.split(":", 1)[1]) in pt.TITLE_BY_N]
+                owned_pt.sort(key=lambda t: (-pt.RARITY_ORDER.index(t["rarity"]), t["n"]))
+                for t in owned_pt:
+                    v = str(pt.title_id(t["n"]))
+                    out.append(discord.SelectOption(label=t["name"][:100], value=v, emoji=pt.RARITY[t["rarity"]][1],
+                                                    description=f"لقب بكج • {pt.RARITY[t['rarity']][0]}",
+                                                    default=self.sel.get("title") == v))
                 names = {str(x["id"]): x["name"] for x in self.titles}
                 for k in sorted(x for x in it if x.startswith("title:")):
                     tid = k.split(":", 1)[1]
@@ -393,6 +409,9 @@ class DecorView(discord.ui.View):
             if t == "title":
                 if s == "0":
                     return dict(price=0, keys=[], owned=True, equip={"title": 0}, label="بدون لقب مشترى")
+                ptl = pt.by_title_id(int(s)) if s.isdigit() else None
+                if ptl:
+                    return dict(price=0, keys=[], owned=True, equip={"title": int(s)}, label=pt.label(ptl)) if pt.item_key(ptl["n"]) in it else None
                 st = pa.set_by_title_id(int(s))
                 if st:
                     return dict(price=0, keys=[], owned=True, equip={"title": int(s)}, label=st["title"]) if f"set:{st['key']}" in it else None
@@ -428,6 +447,9 @@ class DecorView(discord.ui.View):
         return None
 
     def _tname(self, tid) -> str:
+        ptl = pt.by_title_id(int(tid)) if str(tid).isdigit() else None
+        if ptl:
+            return ptl["name"]
         st = pa.set_by_title_id(int(tid)) if str(tid).lstrip("-").isdigit() else None
         if st:
             return st["title"]
@@ -463,7 +485,7 @@ class DecorView(discord.ui.View):
                              (f" (لون إضافي لإطار تملكه)" if self.tab == "frame" and owns_shape(self.items, self.sel['frame']) else ""))
         else:
             if self.tab == "title" and self.store and not self.titles:
-                lines.append("ما فيه ألقاب للبيع حالياً. الإدارة تضيفها من /dashboard ← 🎨 التزيين.")
+                lines.append("ما فيه ألقاب للبيع حالياً. الإدارة تضيفها من /dashboard ← 🎨 التزيين.\n🎁 ألقاب الألعاب النادرة تطلع من البكجات: اكتب **/packs**")
             elif self.tab in ("frame", "bg", "title") and not self.store and len(self._all_options()) <= 1:
                 lines.append("ما عندك عناصر هنا بعد. اشترها من /store 🛍️")
             else:
