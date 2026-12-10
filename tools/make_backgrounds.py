@@ -837,11 +837,11 @@ def bg_death_note():
 
 
 SETS_BG = {
-    "set_among_us": bg_among_us, "set_cod": bg_cod, "set_minecraft": bg_minecraft, "set_roblox": bg_roblox,
-    "set_fortnite": bg_fortnite, "set_valorant": bg_valorant, "set_overwatch": bg_overwatch,
-    "set_brawlhalla": bg_brawlhalla, "set_counter_strike": bg_counter_strike, "set_rezero": bg_rezero,
-    "set_frieren": bg_frieren, "set_fullmetal": bg_fullmetal, "set_tokyo_ghoul": bg_tokyo_ghoul,
-    "set_death_note": bg_death_note,
+    "set_among_us": bg_among_us, "set_cod": bg_cod, # set_minecraft و set_roblox: صور صاحب البوت
+    # set_fortnite و set_valorant و set_overwatch: صور حقيقية من صاحب البوت، لا تنولّد
+    "set_brawlhalla": bg_brawlhalla,  # set_counter_strike و set_rezero: صور صاحب البوت
+    "set_fullmetal": bg_fullmetal,  # set_tokyo_ghoul و set_frieren: صور صاحب البوت
+    # set_death_note: صورة صاحب البوت
 }
 
 
