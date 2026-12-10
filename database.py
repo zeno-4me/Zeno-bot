@@ -1521,6 +1521,44 @@ class Database:
                 f"INSERT INTO economy (guild_id, user_id, {col}) VALUES ($1, $2, $3) "
                 f"ON CONFLICT (guild_id, user_id) DO UPDATE SET {col} = EXCLUDED.{col}", guild_id, user_id, value)
 
+    async def open_title_packs(self, guild_id: int, user_id: int, cost: int, pulls: list) -> dict:
+        """فتح بكجات ألقاب بشكل ذرّي: يخصم نقاط اللعب، يضيف الألقاب الجديدة، ويحوّل المكرر إلى كريدت.
+        pulls: [(item_key, refund_credits), ...] بالترتيب. يرجع dict أو {'status': 'funds'}."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await self._ensure_economy_row(conn, guild_id, user_id)
+                row = await conn.fetchrow(
+                    "UPDATE economy SET game_points = COALESCE(game_points, 0) - $1::bigint "
+                    "WHERE guild_id = $2 AND user_id = $3 AND COALESCE(game_points, 0) >= $1::bigint "
+                    "RETURNING game_points", cost, guild_id, user_id)
+                if row is None:
+                    return {"status": "funds"}
+                keys = list({k for k, _ in pulls})
+                have = {r["item_key"] for r in await conn.fetch(
+                    "SELECT item_key FROM user_items WHERE guild_id = $1 AND user_id = $2 AND item_key = ANY($3::text[])",
+                    guild_id, user_id, keys)}
+                new_keys, dups, gain = [], [], 0
+                for k, refund in pulls:
+                    if k in have:
+                        dups.append((k, refund))
+                        gain += refund
+                    else:
+                        have.add(k)
+                        new_keys.append(k)
+                if new_keys:
+                    now = time.time()
+                    await conn.executemany(
+                        "INSERT INTO user_items (guild_id, user_id, item_key, acquired_at) VALUES ($1, $2, $3, $4) "
+                        "ON CONFLICT DO NOTHING", [(guild_id, user_id, k, now) for k in new_keys])
+                credits = None
+                if gain:
+                    credits = await conn.fetchval(
+                        "UPDATE economy SET credits = credits + $1::bigint WHERE guild_id = $2 AND user_id = $3 RETURNING credits",
+                        gain, guild_id, user_id)
+        return {"status": "ok", "points_left": int(row["game_points"]), "new": new_keys, "dups": dups,
+                "credits_gain": gain, "credits": credits}
+
     async def list_cosmetic_titles(self, guild_id: int) -> list:
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
