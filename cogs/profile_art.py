@@ -91,27 +91,46 @@ BG_NAME = {k: n for k, n in BACKGROUNDS}
 
 # ═══════════════════════════ الأطقم (إطار + خلفية بطابع عمل) ═══════════════════════════
 # frame: شكل الإطار من الـ30، pal: ألوان الإطار بهذا الطقم
-def _s(key, name, kind, frame, pal):
-    return dict(key=key, name=name, kind=kind, frame=frame, pal=pal)
+# n: رقم ثابت للطقم (لا يتغير أبداً، الجديد ياخذ رقم جديد) • title: لقب الطقم (ينعطى معه ويتجهز معه)
+def _s(n, key, name, kind, frame, pal, title=""):
+    return dict(n=n, key=key, name=name, kind=kind, frame=frame, pal=pal, title=title)
 
 
 SETS = [
-    _s("among_us", "Among Us", "game", "f14", ((255, 96, 96), (60, 235, 225))),
-    _s("cod", "Call of Duty", "game", "f05", ((215, 205, 130), (92, 104, 52))),
-    _s("minecraft", "Minecraft", "game", "f15", ((130, 230, 96), (118, 76, 44))),
-    _s("roblox", "Roblox", "game", "f28", ((255, 86, 86), (70, 70, 82))),
-    _s("fortnite", "Fortnite", "game", "f10", ((130, 170, 255), (190, 90, 245))),
-    _s("valorant", "Valorant", "game", "f04", ((255, 110, 120), (120, 24, 52))),
-    _s("overwatch", "Overwatch", "game", "f21", ((255, 190, 70), (40, 125, 225))),
-    _s("brawlhalla", "Brawlhalla", "game", "f23", ((255, 220, 130), (62, 94, 146))),
-    _s("counter_strike", "Counter-Strike", "game", "f16", ((250, 205, 120), (70, 112, 172))),
-    _s("rezero", "Re:Zero", "anime", "f08", ((226, 178, 255), (122, 92, 224))),
-    _s("frieren", "Frieren", "anime", "f13", ((196, 255, 230), (172, 164, 255))),
-    _s("fullmetal", "Fullmetal Alchemist", "anime", "f24", ((255, 205, 90), (186, 36, 36))),
-    _s("tokyo_ghoul", "Tokyo Ghoul", "anime", "f26", ((255, 70, 82), (34, 34, 46))),
-    _s("death_note", "Death Note", "anime", "f18", ((236, 236, 242), (156, 18, 36))),
+    _s(1, "among_us", "Among Us", "game", "f14", ((255, 96, 96), (60, 235, 225)), "امبوستر"),
+    _s(2, "cod", "Call of Duty", "game", "f05", ((215, 205, 130), (92, 104, 52)), "الشبح"),
+    _s(3, "minecraft", "Minecraft", "game", "f15", ((255, 172, 72), (72, 152, 52)), "البنّاء"),
+    _s(4, "roblox", "Roblox", "game", "f28", ((255, 222, 92), (52, 122, 232)), "نوب أسطوري"),
+    _s(5, "fortnite", "Fortnite", "game", "f10", ((124, 238, 226), (150, 62, 232)), "فائز واحد"),
+    _s(6, "valorant", "Valorant", "game", "f04", ((150, 232, 244), (210, 40, 62)), "العين اللي ما تنام"),
+    _s(7, "overwatch", "Overwatch", "game", "f21", ((255, 238, 190), (196, 138, 36)), "حاصد الأرواح"),
+    _s(8, "brawlhalla", "Brawlhalla", "game", "f23", ((255, 220, 130), (62, 94, 146)), "بطل فالهالا"),
+    _s(9, "counter_strike", "Counter-Strike", "game", "f16", ((206, 168, 255), (92, 40, 214)), "سيد السكين"),
+    _s(15, "resident_evil", "Resident Evil", "game", "f03", ((196, 236, 150), (128, 22, 28)), "آخر الناجين"),
+    _s(10, "rezero", "Re:Zero", "anime", "f08", ((255, 234, 124), (40, 172, 192)), "فارس إيميليا"),
+    _s(11, "frieren", "Frieren", "anime", "f13", ((255, 204, 214), (128, 110, 212)), "ما بعد النهاية"),
+    _s(12, "fullmetal", "Fullmetal Alchemist", "anime", "f24", ((255, 205, 90), (186, 36, 36)), "معدن لا ينكسر"),
+    _s(13, "tokyo_ghoul", "Tokyo Ghoul", "anime", "f26", ((255, 70, 82), (34, 34, 46)), "جائع للأبد"),
+    _s(14, "death_note", "Death Note", "anime", "f18", ((236, 236, 242), (156, 18, 36)), "الذكاء نفسه"),
+    _s(16, "demon_slayer", "Demon Slayer", "anime", "f19", ((255, 206, 120), (206, 22, 34)), "صائد الشياطين"),
+    _s(17, "hellsing", "Hellsing", "anime", "f29", ((255, 74, 88), (112, 0, 16)), "ملك اللاحياة"),
 ]
 SET_BY_KEY = {s["key"]: s for s in SETS}
+
+
+# ألقاب الأطقم تنحفظ في eq_title كرقم سالب = -n للطقم (ألقاب الداشبورد موجبة)
+SET_BY_N = {s["n"]: s for s in SETS}
+
+
+def set_title_id(key: str) -> int:
+    st = SET_BY_KEY.get(key)
+    return -st["n"] if st else 0
+
+
+def set_by_title_id(tid: int):
+    if isinstance(tid, int) and tid < 0:
+        return SET_BY_N.get(-tid)
+    return None
 
 
 def palette(frame_id, color):
@@ -769,7 +788,11 @@ def render_card_sync(info: dict, frame=None, color="base", bg=None, title=None) 
     shade = _grad_l(cv.width, cv.height, "h").point(lambda v: int((255 - v) * 0.30))
     paint(cv, (0, 0), shade, (0, 0, 0))
 
-    glass(cv, (24, 24, 686, 396), 30)
+    # الأطقم خلفيتها صورة عمل: زجاج أخف ضبابية عشان الرسمة تبان من وراه، مع تعتيم أقوى للقراءة
+    if bg and str(bg).startswith("set:"):
+        glass(cv, (24, 24, 686, 396), 30, strength=0.6, blur=4)
+    else:
+        glass(cv, (24, 24, 686, 396), 30)
 
     # ── العمود الأيسر: شارة اللفل + المركز
     draw_badge(cv, 124, 124, 52, fr["num"], pal, info.get("level", 0))

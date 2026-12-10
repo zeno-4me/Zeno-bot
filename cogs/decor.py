@@ -126,6 +126,9 @@ async def build_info(client, guild: discord.Guild, member: discord.Member, want_
 
 
 async def title_text(guild_id: int, title_id: int, legacy: str = "") -> str:
+    st = pa.set_by_title_id(title_id)
+    if st:
+        return st["title"]
     if title_id:
         t = await db.get_cosmetic_title(guild_id, title_id)
         if t:
@@ -272,7 +275,7 @@ class DecorView(discord.ui.View):
                     own = f"set:{s['key']}" in it and f"frame:{s['frame']}:set:{s['key']}" in it
                     kind = "🎮" if s["kind"] == "game" else "🎌"
                     out.append(discord.SelectOption(label=s["name"], value=s["key"], emoji=kind,
-                                                    description="✅ تملكه" if own else f"إطار + خلفية • {pa.PRICE_SET:,}$",
+                                                    description="✅ تملكه" if own else f"إطار + خلفية{' + لقب' if s['title'] else ''} • {pa.PRICE_SET:,}$",
                                                     default=self.sel.get("set") == s["key"]))
             elif t == "title":
                 for ti in self.titles:
@@ -294,6 +297,10 @@ class DecorView(discord.ui.View):
                     out.append(discord.SelectOption(label=bg_label(k)[:100], value=k, default=self.sel.get("bg") == k))
             elif t == "title":
                 out.append(discord.SelectOption(label="بدون لقب مشترى", value="0", default=self.sel.get("title") == "0"))
+                for st in pa.SETS:      # ألقاب الأطقم اللي يملكها
+                    if st["title"] and f"set:{st['key']}" in it:
+                        v = str(pa.set_title_id(st["key"]))
+                        out.append(discord.SelectOption(label=st["title"][:100], value=v, emoji="🎁", default=self.sel.get("title") == v))
                 names = {str(x["id"]): x["name"] for x in self.titles}
                 for k in sorted(x for x in it if x.startswith("title:")):
                     tid = k.split(":", 1)[1]
@@ -386,6 +393,9 @@ class DecorView(discord.ui.View):
             if t == "title":
                 if s == "0":
                     return dict(price=0, keys=[], owned=True, equip={"title": 0}, label="بدون لقب مشترى")
+                st = pa.set_by_title_id(int(s))
+                if st:
+                    return dict(price=0, keys=[], owned=True, equip={"title": int(s)}, label=st["title"]) if f"set:{st['key']}" in it else None
                 return dict(price=0, keys=[], owned=True, equip={"title": int(s)}, label=self._tname(s)) if f"title:{s}" in it else None
             return None
         if t == "frame":
@@ -405,8 +415,10 @@ class DecorView(discord.ui.View):
                 return None
             fk, bk = f"frame:{st['frame']}:set:{s}", f"set:{s}"
             owned = fk in it and bk in it
-            return dict(price=0 if owned else pa.PRICE_SET, keys=[fk, bk], owned=owned,
-                        equip={"frame": f"{st['frame']}:set:{s}", "bg": f"set:{s}"}, label=f"طقم {st['name']}")
+            equip = {"frame": f"{st['frame']}:set:{s}", "bg": f"set:{s}"}
+            if st["title"]:
+                equip["title"] = pa.set_title_id(s)
+            return dict(price=0 if owned else pa.PRICE_SET, keys=[fk, bk], owned=owned, equip=equip, label=f"طقم {st['name']}")
         if t == "title":
             ti = next((x for x in self.titles if str(x["id"]) == s), None)
             if not ti:
@@ -416,6 +428,9 @@ class DecorView(discord.ui.View):
         return None
 
     def _tname(self, tid) -> str:
+        st = pa.set_by_title_id(int(tid)) if str(tid).lstrip("-").isdigit() else None
+        if st:
+            return st["title"]
         for x in self.titles:
             if str(x["id"]) == str(tid):
                 return x["name"]
