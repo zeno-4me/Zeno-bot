@@ -14,7 +14,7 @@ try:
     from cogs.dash_shop import open_shop
     from cogs.dash_decor import open_decor
     from cogs.dash_games import open_games
-    from cogs.dash_admin import open_admin
+    from cogs.dash_admin import open_admin, open_member
 except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_common import NavView, ModalBase, show, onoff
     from dash_welcome import open_welcome
@@ -24,7 +24,7 @@ except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_shop import open_shop
     from dash_decor import open_decor
     from dash_games import open_games
-    from dash_admin import open_admin
+    from dash_admin import open_admin, open_member
 
 
 def main_embed() -> discord.Embed:
@@ -39,6 +39,7 @@ def main_embed() -> discord.Embed:
                      "🎮 **الألعاب** — رومات الألعاب وروم الفعاليات\n"
                      "🛡️ **الحماية** — منع الروابط والدعوات والكلمات + تحويل السوشل\n"
                      "👮 **الإدارة** — الرتب الإدارية، تخصيص كل أمر إداري، اختصارات نصية، وسجلات السيرفر\n"
+                     "👥 **أوامر الأعضاء** — تعطيل/تخصيص `/profile` و`/daily` و`/shop` وغيرها: رتب، قنوات، اختصارات نصية\n"
                      "🧰 **عام** — قناة السجلات والرتبة التلقائية\n\n"
                      "📌 *الإمبد والتذاكر وأزرار الرتب من أمر* `/panels`"),
         color=discord.Color.blurple())
@@ -378,6 +379,7 @@ SECTIONS = [
     ("🎮 الألعاب", "رومات الألعاب وروم الفعاليات", "🎮", "games"),
     ("🛡️ الحماية والتعديل الآلي", "الروابط والدعوات والكلمات وتحويل السوشل", "🛡️", "automod"),
     ("👮 الإدارة", "الرتب الإدارية، تخصيص الأوامر، اختصارات نصية، سجلات السيرفر", "👮", "admin"),
+    ("👥 أوامر الأعضاء", "تخصيص الأوامر العامة: رتب، قنوات، اختصارات نصية", "👥", "members"),
     ("🧰 عام", "قناة السجلات والرتبة التلقائية", "🧰", "general"),
 ]
 
@@ -408,6 +410,8 @@ class DashboardSelectMenu(discord.ui.Select):
             await edit_reply(interaction, content=None, embed=build_automod_embed(st), view=AutoModSettingsView())
         elif sel == "admin":
             await open_admin(interaction, show_main)
+        elif sel == "members":
+            await open_member(interaction, show_main)
         elif sel == "general":
             await show_general(interaction)
 

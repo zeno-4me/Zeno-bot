@@ -13,11 +13,13 @@ from database import db, reply, DEFAULT_ADMIN_CMD
 
 try:
     from cogs.dash_common import NavView, ModalBase, show, short, show_id_picker, fmt_ids
-    from cogs.admin_core import ADMIN_COMMANDS, MODE_AR, cmd_cfg, perms_text
+    from cogs.admin_core import (ADMIN_COMMANDS, MEMBER_COMMANDS, ALL_COMMANDS, SECTION_KEYS, cmd_cfg, perms_text,
+                                 mode_labels, section_cfg, section_of)
     from cogs.auditlog import LOG_SECTIONS
 except ImportError:
     from dash_common import NavView, ModalBase, show, short, show_id_picker, fmt_ids
-    from admin_core import ADMIN_COMMANDS, MODE_AR, cmd_cfg, perms_text
+    from admin_core import (ADMIN_COMMANDS, MEMBER_COMMANDS, ALL_COMMANDS, SECTION_KEYS, cmd_cfg, perms_text,
+                            mode_labels, section_cfg, section_of)
     from auditlog import LOG_SECTIONS
 
 MAX_ALIASES = 5
@@ -105,13 +107,23 @@ async def show_admin(interaction: discord.Interaction, back, note: str = None):
 
 
 # ═══════════════════════════ قائمة الأوامر ═══════════════════════════
-async def show_cmds(interaction: discord.Interaction, back):
+# القسمان (الإدارة / أوامر الأعضاء) يستخدمون نفس الشاشات، والفرق في الأوامر ومكان حفظ الإعدادات
+SECTION_UI = {
+    "admin": dict(title="⚙️ الأوامر الإدارية — إعدادات إضافية", color=discord.Color.dark_red(), pick="اختر الأمر الإداري...",
+                  back_label="رجوع للأوامر"),
+    "member": dict(title="⚙️ أوامر الأعضاء — إعدادات الأوامر", color=discord.Color.blurple(), pick="اختر الأمر...",
+                   back_label="رجوع للأوامر"),
+}
+
+
+async def show_cmds(interaction: discord.Interaction, back, section: str = "admin"):
     acfg = await db.get_admin_cfg(interaction.guild_id)
+    ui = SECTION_UI[section]
     lines, options = [], []
-    for key, (emoji, label, _) in ADMIN_COMMANDS.items():
+    for key, (emoji, label, _) in SECTION_KEYS[section].items():
         c = cmd_cfg(acfg, key)
         mark = "🟢" if c["enabled"] else "⛔"
-        mode = MODE_AR[c["mode"]].split(" ", 1)[1].split(" (")[0]
+        mode = mode_labels(key)[c["mode"]].split(" ", 1)[1].split(" (")[0]
         extra = []
         if c["roles"]:
             extra.append(f"+{len(c['roles'])} رتبة")
@@ -122,10 +134,10 @@ async def show_cmds(interaction: discord.Interaction, back):
         lines.append(f"{mark} {emoji} `/{key}` — {mode}" + (f" ({' • '.join(extra)})" if extra else ""))
         options.append(discord.SelectOption(label=f"/{key} — {label}"[:100], value=key, emoji=emoji,
                                             description=short(f"{mode} {'• ' + ' • '.join(extra) if extra else ''}", 100)))
-    emb = discord.Embed(title="⚙️ الأوامر الإدارية — إعدادات إضافية", color=discord.Color.dark_red(),
+    emb = discord.Embed(title=ui["title"], color=ui["color"],
                         description="اختر أمراً من القائمة لتخصيصه بالكامل.\n\n" + "\n".join(lines))
     view = NavView()
-    sel = discord.ui.Select(placeholder="اختر الأمر الإداري...", options=options, row=0)
+    sel = discord.ui.Select(placeholder=ui["pick"], options=options[:25], row=0)
 
     async def on_pick(i: discord.Interaction):
         await show_cmd(i, sel.values[0], back)
@@ -133,10 +145,10 @@ async def show_cmds(interaction: discord.Interaction, back):
     sel.callback = on_pick
     view.add_item(sel)
 
-    async def to_admin(i):
-        await show_admin(i, back)
+    async def to_section(i):
+        await (show_member(i, back) if section == "member" else show_admin(i, back))
 
-    view.add_back(to_admin, row=1)
+    view.add_back(to_section, row=1)
     await show(interaction, emb, view)
 
 
@@ -145,7 +157,7 @@ async def _mutate(guild_id: int, key: str, **changes):
     cfg = await db.get_admin_cfg(guild_id)
     cur = cmd_cfg(cfg, key)
     cur.update(changes)
-    cfg["commands"][key] = cur
+    section_cfg(cfg, section_of(key)).setdefault("commands", {})[key] = cur
     await db.set_admin_cfg(guild_id, cfg)
 
 
@@ -154,7 +166,8 @@ class AliasesModal(ModalBase, title="الاختصارات النصية للأم�
         super().__init__()
         self.key, self.back = key, back
         self.t = discord.ui.TextInput(label=f"اختصارات (حتى {MAX_ALIASES}، افصل بفاصلة)", required=False, max_length=120,
-                                      default=", ".join(current) or None, placeholder="باند, حظر")
+                                      default=", ".join(current) or None,
+                                      placeholder="بروفايل, بطاقتي" if key in MEMBER_COMMANDS else "باند, حظر")
         self.add_item(self.t)
 
     async def on_submit(self, interaction: discord.Interaction):
@@ -168,7 +181,7 @@ class AliasesModal(ModalBase, title="الاختصارات النصية للأم�
             return await reply(interaction, f"❌ الحد الأقصى {MAX_ALIASES} اختصارات.", ephemeral=True)
         acfg = await db.get_admin_cfg(interaction.guild_id)
         taken = {}
-        for k in ADMIN_COMMANDS:
+        for k in ALL_COMMANDS:          # الاختصار فريد بين أوامر القسمين
             if k != self.key:
                 for x in cmd_cfg(acfg, k)["aliases"]:
                     taken[x.lower()] = k
@@ -186,12 +199,14 @@ async def show_cmd(interaction: discord.Interaction, key: str, back):
     guild = interaction.guild
     acfg = await db.get_admin_cfg(guild.id)
     c = cmd_cfg(acfg, key)
-    emoji, label, _ = ADMIN_COMMANDS[key]
+    emoji, label, _ = ALL_COMMANDS[key]
+    section = section_of(key)
+    modes = mode_labels(key)
 
     emb = discord.Embed(title=f"{emoji} /{key} — {label}",
                         color=discord.Color.green() if c["enabled"] else discord.Color.dark_grey())
     emb.add_field(name="الحالة", value="🟢 مفعل" if c["enabled"] else "⛔ معطل (ما يشتغل لأحد)", inline=True)
-    emb.add_field(name="مين يقدر يستخدمه", value=MODE_AR[c["mode"]], inline=True)
+    emb.add_field(name="مين يقدر يستخدمه", value=modes[c["mode"]], inline=True)
     emb.add_field(name="🎖️ رتب إضافية مسموحة" if c["mode"] != "custom" else "🎯 الرتب المسموحة",
                   value=fmt_ids(c["roles"], "role"), inline=False)
     emb.add_field(name="📺 القنوات المسموحة", value=fmt_ids(c["channels"], "channel") if c["channels"] else "كل القنوات", inline=False)
@@ -205,7 +220,7 @@ async def show_cmd(interaction: discord.Interaction, key: str, back):
     # وضع الاستخدام
     mode_sel = discord.ui.Select(placeholder="👥 مين يقدر يستخدم الأمر؟", row=0, options=[
         discord.SelectOption(label=text.split(" ", 1)[1], value=m, emoji=text.split(" ", 1)[0], default=(m == c["mode"]))
-        for m, text in MODE_AR.items()])
+        for m, text in modes.items()])
 
     async def on_mode(i: discord.Interaction):
         await _mutate(i.guild_id, key, mode=mode_sel.values[0])
@@ -241,7 +256,7 @@ async def show_cmd(interaction: discord.Interaction, key: str, back):
 
     async def reset(i: discord.Interaction):
         cfg = await db.get_admin_cfg(i.guild_id)
-        cfg["commands"].pop(key, None)
+        section_cfg(cfg, section).setdefault("commands", {}).pop(key, None)
         await db.set_admin_cfg(i.guild_id, cfg)
         await show_cmd(i, key, back)
 
@@ -253,7 +268,7 @@ async def show_cmd(interaction: discord.Interaction, key: str, back):
     view.add_btn("إعادة ضبط", reset, discord.ButtonStyle.secondary, row=2, emoji="🔄", disabled=not _is_custom(c))
 
     async def to_cmds(i):
-        await show_cmds(i, back)
+        await show_cmds(i, back, section)
 
     view.add_back(to_cmds, row=3, label="رجوع للأوامر")
     await show(interaction, emb, view)
@@ -261,58 +276,112 @@ async def show_cmd(interaction: discord.Interaction, key: str, back):
 
 # ═══════════════════════════ الاختصارات النصية ═══════════════════════════
 class PrefixModal(ModalBase, title="بادئة الاختصارات النصية"):
-    def __init__(self, current: str, back):
+    def __init__(self, current: str, back, section: str = "admin"):
         super().__init__()
-        self.back = back
+        self.back, self.section = back, section
         self.t = discord.ui.TextInput(label="البادئة (فاضي = بدون بادئة)", required=False, max_length=3,
                                       default=current or None, placeholder="مثال: !")
         self.add_item(self.t)
 
     async def on_submit(self, interaction: discord.Interaction):
         cfg = await db.get_admin_cfg(interaction.guild_id)
-        cfg["text_prefix"] = self.t.value.strip()
+        section_cfg(cfg, self.section)["text_prefix"] = self.t.value.strip()
         await db.set_admin_cfg(interaction.guild_id, cfg)
-        await show_text(interaction, self.back)
+        await show_text(interaction, self.back, self.section)
 
 
-async def show_text(interaction: discord.Interaction, back):
+async def show_text(interaction: discord.Interaction, back, section: str = "admin"):
     acfg = await db.get_admin_cfg(interaction.guild_id)
+    sc = section_cfg(acfg, section)
     rows = []
-    for key, (emoji, _, _) in ADMIN_COMMANDS.items():
+    for key, (emoji, _, _) in SECTION_KEYS[section].items():
         al = cmd_cfg(acfg, key)["aliases"]
         if al:
             rows.append(f"{emoji} `/{key}` ← " + " • ".join(f"`{a}`" for a in al))
-    prefix = acfg["text_prefix"]
-    emb = discord.Embed(
-        title="⌨️ الاختصارات النصية للأوامر الإدارية", color=discord.Color.dark_red(),
-        description=("الإداري يكتب الاختصار في الشات ويتنفذ الأمر بدون سلاش.\n"
-                     f"**مثال:** `{prefix}باند @عضو سبب المخالفة` (لو حددت `باند` لأمر `/ban`)\n"
-                     "• تقدر تردّ على رسالة الشخص بدل المنشن.\n"
-                     "• ينفذ فقط لمن عنده صلاحية الأمر، وغيرهم يتجاهلهم البوت.\n"
-                     "• تحدد اختصارات كل أمر من **إعدادات إضافية**.\n\n"
-                     + ("\n".join(rows) if rows else "ما فيه اختصارات محددة بعد.")))
-    emb.add_field(name="الحالة", value="✅ مفعلة" if acfg["text_enabled"] else "❌ معطلة", inline=True)
+    prefix = sc.get("text_prefix") or ""
+    enabled = sc.get("text_enabled", True)
+    if section == "member":
+        emb = discord.Embed(
+            title="⌨️ الاختصارات النصية لأوامر الأعضاء", color=discord.Color.blurple(),
+            description=("العضو يكتب الاختصار في الشات ويتنفذ الأمر بدون سلاش.\n"
+                         f"**مثال:** `{prefix}بروفايل` أو `{prefix}رصيد @عضو` (لو حددت `بروفايل` لأمر `/profile`)\n"
+                         "• تقدر تردّ على رسالة الشخص بدل المنشن.\n"
+                         "• ينفذ فقط لمن يسمح له إعداد الأمر (الرتب والقنوات)، وغيرهم يتجاهلهم البوت.\n"
+                         "• 💡 يُنصح تحط **بادئة** (مثل `!`) عشان الكلمات العادية بالدردشة ما تشغّل الأوامر.\n"
+                         "• تحدد اختصارات كل أمر من **إعدادات الأوامر**.\n\n"
+                         + ("\n".join(rows) if rows else "ما فيه اختصارات محددة بعد.")))
+    else:
+        emb = discord.Embed(
+            title="⌨️ الاختصارات النصية للأوامر الإدارية", color=discord.Color.dark_red(),
+            description=("الإداري يكتب الاختصار في الشات ويتنفذ الأمر بدون سلاش.\n"
+                         f"**مثال:** `{prefix}باند @عضو سبب المخالفة` (لو حددت `باند` لأمر `/ban`)\n"
+                         "• تقدر تردّ على رسالة الشخص بدل المنشن.\n"
+                         "• ينفذ فقط لمن عنده صلاحية الأمر، وغيرهم يتجاهلهم البوت.\n"
+                         "• تحدد اختصارات كل أمر من **إعدادات إضافية**.\n\n"
+                         + ("\n".join(rows) if rows else "ما فيه اختصارات محددة بعد.")))
+    emb.add_field(name="الحالة", value="✅ مفعلة" if enabled else "❌ معطلة", inline=True)
     emb.add_field(name="البادئة", value=f"`{prefix}`" if prefix else "بدون", inline=True)
 
     view = NavView()
 
     async def toggle(i: discord.Interaction):
         cfg = await db.get_admin_cfg(i.guild_id)
-        cfg["text_enabled"] = not cfg["text_enabled"]
+        c = section_cfg(cfg, section)
+        c["text_enabled"] = not c.get("text_enabled", True)
         await db.set_admin_cfg(i.guild_id, cfg)
-        await show_text(i, back)
+        await show_text(i, back, section)
 
     async def pref(i: discord.Interaction):
-        await i.response.send_modal(PrefixModal(prefix, back))
+        await i.response.send_modal(PrefixModal(prefix, back, section))
 
-    async def to_admin(i):
-        await show_admin(i, back)
+    async def to_section(i):
+        await (show_member(i, back) if section == "member" else show_admin(i, back))
 
-    view.add_btn("إيقاف" if acfg["text_enabled"] else "تشغيل", toggle,
-                 discord.ButtonStyle.danger if acfg["text_enabled"] else discord.ButtonStyle.success, row=0,
-                 emoji="⏸️" if acfg["text_enabled"] else "▶️")
+    view.add_btn("إيقاف" if enabled else "تشغيل", toggle,
+                 discord.ButtonStyle.danger if enabled else discord.ButtonStyle.success, row=0,
+                 emoji="⏸️" if enabled else "▶️")
     view.add_btn("البادئة", pref, discord.ButtonStyle.secondary, row=0, emoji="🔤")
-    view.add_back(to_admin, row=0)
+    view.add_back(to_section, row=0)
+    await show(interaction, emb, view)
+
+
+# ═══════════════════════════ قسم «أوامر الأعضاء» ═══════════════════════════
+async def open_member(interaction: discord.Interaction, back):
+    await show_member(interaction, back)
+
+
+async def show_member(interaction: discord.Interaction, back, note: str = None):
+    acfg = await db.get_admin_cfg(interaction.guild_id)
+    keys = list(MEMBER_COMMANDS)
+    changed = sum(1 for k in keys if _is_custom(cmd_cfg(acfg, k)))
+    disabled = sum(1 for k in keys if not cmd_cfg(acfg, k)["enabled"])
+    aliases = sum(len(cmd_cfg(acfg, k)["aliases"]) for k in keys)
+    sc = section_cfg(acfg, "member")
+    prefix = sc.get("text_prefix") or ""
+
+    emb = discord.Embed(
+        title="👥 أوامر الأعضاء", color=discord.Color.blurple(),
+        description=((note + "\n\n") if note else "") +
+                    "نفس نظام الأوامر الإدارية بس للأوامر العامة (`/profile` و`/daily` و`/rank` و`/shop` وغيرها): "
+                    "تقدر **تعطل** أي أمر، تحدد **مين يستخدمه** (رتب)، **القنوات** المسموحة له، "
+                    "وتضيف له **اختصارات نصية** يكتبها العضو في الشات بدل السلاش.")
+    emb.add_field(name="⚙️ الأوامر", value=f"المخصصة: **{changed}** • المعطلة: **{disabled}** • "
+                                           f"الاختصارات النصية: **{aliases}**", inline=False)
+    emb.add_field(name="⌨️ الاختصارات النصية", value=("✅ مفعلة" if sc.get("text_enabled", True) else "❌ معطلة") +
+                                                     (f" • البادئة `{prefix}`" if prefix else " • بدون بادئة"), inline=False)
+    emb.set_footer(text="الأدمن والمالك يستخدمون كل الأوامر دايماً (إلا لو الأمر معطّل)")
+
+    view = NavView()
+
+    async def to_cmds(i):
+        await show_cmds(i, back, "member")
+
+    async def to_text(i):
+        await show_text(i, back, "member")
+
+    view.add_btn("إعدادات الأوامر", to_cmds, discord.ButtonStyle.primary, row=0, emoji="⚙️")
+    view.add_btn("الاختصارات النصية", to_text, discord.ButtonStyle.secondary, row=0, emoji="⌨️")
+    view.add_back(back, row=1, label="رجوع للوحة")
     await show(interaction, emb, view)
 
 

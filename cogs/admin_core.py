@@ -6,6 +6,7 @@
 
 ملاحظة: شلنا @has_permissions من الأوامر الإدارية، والفحص صار هنا (الوضع الافتراضي يطابق الصلاحية الأصلية).
 """
+import inspect
 import traceback
 from typing import Optional
 
@@ -38,7 +39,45 @@ ADMIN_COMMANDS = {
     "xp reset":     ("♻️", "تصفير خبرة عضو", ("administrator",)),
 }
 
+# أوامر الأعضاء (العامة): نفس النظام بالضبط، الافتراضي مفتوحة للجميع ما عدا اللي لها صلاحية أصلية
+MEMBER_COMMANDS = {
+    "credits":     ("💳", "الرصيد وتحويل الكريدت", ()),
+    "daily":       ("🎁", "المكافأة اليومية", ()),
+    "profile":     ("🪪", "بطاقة البروفايل", ()),
+    "rep":         ("🌟", "إعطاء سمعة", ()),
+    "rank":        ("📊", "بطاقة المستوى", ()),
+    "top":         ("🏆", "قائمة المتصدرين", ()),
+    "store":       ("🛍️", "متجر التزيين", ()),
+    "inventory":   ("🎒", "مقتنياتي", ()),
+    "packs":       ("📦", "بكجات الألقاب", ()),
+    "shop":        ("🛒", "متجر السيرفر", ()),
+    "role":        ("🎭", "لوحة الرتبة الخاصة/العائلة", ()),
+    "invite":      ("📨", "دعوة عضو للعائلة/الكلان", ()),
+    "leave":       ("🚪", "الخروج من عائلة/كلان", ()),
+    "resign":      ("🙋", "التخلي عن النيابة", ()),
+    "kick_member": ("👢", "طرد عضو من عائلتك", ()),
+    "copyem":      ("📋", "نسخ إيموجي/ستيكر", ()),
+    "addem":       ("➕", "إضافة إيموجي/ستيكر", ("manage_emojis_and_stickers",)),
+    "user":        ("👤", "معلومات الحساب", ()),
+    "server":      ("🏠", "معلومات السيرفر", ()),
+    "avatar":      ("🖼️", "صورة البروفايل", ()),
+    "banner":      ("🎴", "بانر الحساب", ()),
+    "roles":       ("🏷️", "رتب السيرفر", ()),
+    "ping":        ("🏓", "سرعة البوت", ()),
+    "bot":         ("🤖", "معلومات البوت", ()),
+    "poll":        ("🗳️", "استبيان سريع", ()),
+}
+assert not (set(ADMIN_COMMANDS) & set(MEMBER_COMMANDS)), "أمر موجود في القسمين"
+ALL_COMMANDS = {**ADMIN_COMMANDS, **MEMBER_COMMANDS}
+SECTION_KEYS = {"admin": ADMIN_COMMANDS, "member": MEMBER_COMMANDS}
+
+
+def section_of(key: str) -> str:
+    return "member" if key in MEMBER_COMMANDS else "admin"
+
+
 PERM_AR = {
+    "manage_emojis_and_stickers": "إدارة الإيموجي والستيكرز",
     "administrator": "مدير", "ban_members": "حظر الأعضاء", "kick_members": "طرد الأعضاء",
     "moderate_members": "كتم الأعضاء", "manage_messages": "إدارة الرسائل", "manage_channels": "إدارة القنوات",
     "move_members": "نقل الأعضاء",
@@ -50,15 +89,27 @@ MODE_AR = {
     "senior": "👑 الإدارة العليا",
     "custom": "🎯 رتب مخصصة فقط",
 }
+# أوامر الأعضاء: الافتراضي = الجميع
+MEMBER_MODE_AR = {**MODE_AR, "default": "🌐 الجميع (الافتراضي)"}
+
+
+def mode_labels(key: str) -> dict:
+    return MEMBER_MODE_AR if key in MEMBER_COMMANDS else MODE_AR
+
+
+def section_cfg(acfg: dict, section: str) -> dict:
+    """إعدادات القسم (الاختصارات النصية + الأوامر المعدّلة): للإدارة هي الجذر، ولأوامر الأعضاء acfg['member']."""
+    return acfg if section == "admin" else (acfg.get("member") or {})
 
 
 def cmd_cfg(acfg: dict, key: str) -> dict:
     """إعدادات أمر واحد مدموجة مع الافتراضي."""
-    return deep_merge(DEFAULT_ADMIN_CMD, (acfg.get("commands") or {}).get(key) or {})
+    sec = section_cfg(acfg, section_of(key))
+    return deep_merge(DEFAULT_ADMIN_CMD, (sec.get("commands") or {}).get(key) or {})
 
 
 def required_perms(key: str):
-    return ADMIN_COMMANDS[key][2]
+    return ALL_COMMANDS[key][2]
 
 
 def perms_text(key: str) -> str:
@@ -144,15 +195,17 @@ class GuardedTree(app_commands.CommandTree):
             if interaction.type is not discord.InteractionType.application_command:
                 return True
             key = command_key(interaction.data or {})
-            if key not in ADMIN_COMMANDS:
+            if key not in ALL_COMMANDS:
                 return True
             if not interaction.guild:
+                if key in MEMBER_COMMANDS:
+                    return True      # أوامر الأعضاء خارج السيرفر: نخلي الأمر نفسه يقرر (مثل قبل)
                 await reply(interaction, "❌ هذا الأمر داخل السيرفر فقط.", ephemeral=True)
                 return False
             acfg = await db.get_admin_cfg_ro(interaction.guild_id)
             ok, why = evaluate(interaction.user, interaction.channel, key, acfg, interaction.permissions)
             audit = interaction.client.get_cog("AuditLog")
-            if audit:
+            if audit and key in ADMIN_COMMANDS:      # سجل الأوامر للإدارية فقط (أوامر الأعضاء كثيرة وتزعج السجل)
                 audit.log_command(interaction.guild, interaction.user, interaction.channel, key, "slash",
                                   option_text(interaction.data or {}), ok, why)
             if ok:
@@ -162,7 +215,7 @@ class GuardedTree(app_commands.CommandTree):
         except Exception as e:
             print(f"⚠️ فحص الأمر الإداري ({key}) فشل: {e}")
             traceback.print_exc()
-            if key in ADMIN_COMMANDS:
+            if key in ALL_COMMANDS:
                 try:
                     await reply(interaction, "❌ تعذر التحقق من صلاحيتك الحين، حاول مرة ثانية.", ephemeral=True)
                 except Exception:
@@ -212,21 +265,43 @@ class TextInteraction:
         self.response = _Resp(self)
         self.followup = _Follow(self)
         self._done = False
+        self._last = None          # آخر رسالة أرسلها البوت (لـ edit_original_response)
 
     @property
     def permissions(self) -> discord.Permissions:
         return self.channel.permissions_for(self.user)
 
+    @property
+    def app_permissions(self) -> discord.Permissions:
+        return self.channel.permissions_for(self.guild.me)
+
     async def _send(self, content=None, **kw):
         eph = kw.pop("ephemeral", False)
         kw.pop("wait", None)
         clean = {k: v for k, v in kw.items() if v is not None}
-        if eph:
+        # الرد «الخاص» ما ينفع بالرسائل النصية: نحذفه بعد 15 ثانية، إلا لو فيه أزرار/قوائم (لوحات تفاعلية) نخليه
+        if eph and "view" not in clean:
             clean.setdefault("delete_after", 15)
         try:
-            return await self.message.reply(content, mention_author=False, **clean)
+            msg = await self.message.reply(content, mention_author=False, **clean)
         except discord.HTTPException:   # مثلاً الرسالة انحذفت (أمر clear)
-            return await self.channel.send(content, **clean)
+            msg = await self.channel.send(content, **clean)
+        self._last = msg
+        return msg
+
+    async def original_response(self):
+        if self._last is None:
+            raise discord.NotFound(None, "no response")
+        return self._last
+
+    async def edit_original_response(self, **kw):
+        msg = await self.original_response()
+        kw = {k: v for k, v in kw.items() if k not in ("wait",)}
+        return await msg.edit(**kw)
+
+    async def delete_original_response(self):
+        msg = await self.original_response()
+        await msg.delete()
 
 
 def _to_id(tok: str, kind: str) -> Optional[int]:
@@ -324,9 +399,11 @@ async def parse_args(cmd: app_commands.Command, rest: str, message: discord.Mess
             val = " ".join(toks[i:]) if last else toks[i]
             i = len(toks) if last else i + 1
             if p.choices:
-                allowed = {c.value: c for c in p.choices}
+                allowed = {c.value: c.value for c in p.choices}
+                allowed.update({c.name: c.value for c in p.choices})
                 if val not in allowed:
-                    raise UsageError("القيم المسموحة: " + "، ".join(f"`{c}`" for c in allowed))
+                    raise UsageError("القيم المسموحة: " + "، ".join(f"`{c.name}`" for c in p.choices))
+                val = allowed[val]
             kwargs[p.name] = val
         else:
             raise UsageError("هذا الأمر ما يدعم الاختصار النصي.")
@@ -341,21 +418,22 @@ def usage_text(cmd: app_commands.Command, shown: str) -> str:
 
 
 class AdminShortcuts(commands.Cog):
-    """ينفذ الأوامر الإدارية من رسالة نصية حسب الاختصارات المحددة في لوحة «الإدارة»."""
+    """ينفذ الأوامر من رسالة نصية حسب الاختصارات المحددة في لوحة التحكم:
+    قسم «الإدارة» (الأوامر الإدارية) وقسم «أوامر الأعضاء» (بروفايل، رصيد، ...). لكل قسم تشغيل وبادئة مستقلة."""
 
     def __init__(self, bot):
         self.bot = bot
-        self._maps = {}   # guild_id -> (cfg_obj, {alias: key})
+        self._maps = {}   # (guild_id, section) -> (cfg_obj, {alias: key})
 
-    def _alias_map(self, gid: int, acfg: dict) -> dict:
-        hit = self._maps.get(gid)
+    def _alias_map(self, gid: int, acfg: dict, section: str) -> dict:
+        hit = self._maps.get((gid, section))
         if hit and hit[0] is acfg:
             return hit[1]
         amap = {}
-        for key in ADMIN_COMMANDS:
+        for key in SECTION_KEYS[section]:
             for a in cmd_cfg(acfg, key)["aliases"]:
                 amap.setdefault(a.lower(), key)
-        self._maps[gid] = (acfg, amap)
+        self._maps[(gid, section)] = (acfg, amap)
         return amap
 
     def _find(self, key: str):
@@ -370,22 +448,27 @@ class AdminShortcuts(commands.Cog):
         if message.author.bot or not message.guild or not message.content or not isinstance(message.author, discord.Member):
             return
         acfg = await db.get_admin_cfg_ro(message.guild.id)
-        if not acfg["text_enabled"]:
+        for section in ("admin", "member"):
+            sc = section_cfg(acfg, section)
+            if not sc.get("text_enabled", True):
+                continue
+            content = message.content.strip()
+            prefix = sc.get("text_prefix") or ""
+            if prefix:
+                if not content.startswith(prefix):
+                    continue
+                content = content[len(prefix):].lstrip()
+            pieces = content.split(None, 1)
+            if not pieces:
+                continue
+            key = self._alias_map(message.guild.id, acfg, section).get(pieces[0].lower())
+            if not key:
+                continue
+            await self._run(message, acfg, key, prefix, pieces)
             return
-        content = message.content.strip()
-        prefix = acfg["text_prefix"]
-        if prefix:
-            if not content.startswith(prefix):
-                return
-            content = content[len(prefix):].lstrip()
-        pieces = content.split(None, 1)
-        if not pieces:
-            return
-        key = self._alias_map(message.guild.id, acfg).get(pieces[0].lower())
-        if not key:
-            return
-        rest = pieces[1] if len(pieces) > 1 else ""
 
+    async def _run(self, message: discord.Message, acfg: dict, key: str, prefix: str, pieces: list):
+        rest = pieces[1] if len(pieces) > 1 else ""
         member = message.author
         ok, why = evaluate(member, message.channel, key, acfg, message.channel.permissions_for(member))
         if not ok:
@@ -411,10 +494,21 @@ class AdminShortcuts(commands.Cog):
                 pass
             return
 
-        audit = self.bot.get_cog("AuditLog")
-        if audit:
-            audit.log_command(message.guild, member, message.channel, key, "text", rest[:300], True, None)
         ctx = TextInteraction(message, self.bot)
+        # فحوصات الأمر الأصلية (مثل has_permissions) ما تشتغل لما نستدعي الدالة مباشرة، فنشغّلها بنفسنا
+        for chk in getattr(cmd, "checks", []):
+            try:
+                res = chk(ctx)
+                if inspect.isawaitable(res):
+                    res = await res
+            except Exception:
+                return
+            if res is False:
+                return
+
+        audit = self.bot.get_cog("AuditLog")
+        if audit and key in ADMIN_COMMANDS:
+            audit.log_command(message.guild, member, message.channel, key, "text", rest[:300], True, None)
         try:
             await cmd.callback(binding, ctx, **kwargs)
         except Exception as e:

@@ -106,19 +106,27 @@ class QtyModal(discord.ui.Modal):
         cost = qty * pack["price"]
         gid, uid = interaction.guild_id, interaction.user.id
         await interaction.response.defer()
-        points = await db.get_game_points(gid, uid)
-        if points < cost:
-            return await interaction.followup.send(
-                f"❌ نقاطك ما تكفي: تحتاج **{cost:,}** نقطة وعندك **{points:,}**. "
-                f"أقصى عدد تقدر تفتحه: **{points // pack['price']:,}**.", ephemeral=True)
-        pulls = []
-        for _ in range(qty):
-            t = pt.roll(self.pack_key)
-            pulls.append((pt.item_key(t["n"]), pt.refund(t)))
-        res = await db.open_title_packs(gid, uid, cost, pulls)
-        if res.get("status") != "ok":
-            return await interaction.followup.send("❌ نقاطك ما تكفي (تغيّر رصيدك قبل ثواني). جرّب مرة ثانية.", ephemeral=True)
-        await interaction.edit_original_response(embed=result_embed(pack, qty, res, interaction.user), view=self.pv)
+        try:
+            points = await db.get_game_points(gid, uid)
+            if points < cost:
+                return await interaction.followup.send(
+                    f"❌ نقاطك ما تكفي: تحتاج **{cost:,}** نقطة وعندك **{points:,}**. "
+                    f"أقصى عدد تقدر تفتحه: **{points // pack['price']:,}**.", ephemeral=True)
+            pulls = []
+            for _ in range(qty):
+                t = pt.roll(self.pack_key)
+                pulls.append((pt.item_key(t["n"]), pt.refund(t)))
+            res = await db.open_title_packs(gid, uid, cost, pulls)
+            if res.get("status") != "ok":
+                return await interaction.followup.send("❌ نقاطك ما تكفي (تغيّر رصيدك قبل ثواني). جرّب مرة ثانية.", ephemeral=True)
+            emb = result_embed(pack, qty, res, interaction.user)
+        except Exception as e:
+            traceback.print_exc()
+            return await interaction.followup.send(f"❌ صار خطأ أثناء فتح البكجات: `{type(e).__name__}: {str(e)[:150]}`", ephemeral=True)
+        try:
+            await interaction.edit_original_response(embed=emb, view=self.pv)
+        except discord.HTTPException:
+            await interaction.followup.send(embed=emb, view=self.pv, ephemeral=True)
 
     async def on_error(self, interaction: discord.Interaction, error: Exception):
         traceback.print_exception(type(error), error, error.__traceback__)
@@ -148,13 +156,20 @@ class PacksView(discord.ui.View):
 
     def _buy_cb(self, key):
         async def cb(interaction: discord.Interaction):
-            await interaction.response.send_modal(QtyModal(key, self))
+            try:
+                await interaction.response.send_modal(QtyModal(key, self))
+            except Exception as e:
+                traceback.print_exc()
+                await reply(interaction, f"❌ تعذر فتح نافذة العدد: `{type(e).__name__}: {str(e)[:120]}`", ephemeral=True)
         return cb
 
     async def _home(self, interaction: discord.Interaction):
         await interaction.response.defer()
         points = await db.get_game_points(interaction.guild_id, interaction.user.id)
-        await interaction.edit_original_response(embed=main_embed(points), view=self)
+        try:
+            await interaction.edit_original_response(embed=main_embed(points), view=self)
+        except discord.HTTPException:
+            await interaction.followup.send(embed=main_embed(points), view=self, ephemeral=True)
 
     async def on_error(self, interaction, error, item):
         traceback.print_exception(type(error), error, error.__traceback__)
@@ -168,8 +183,12 @@ class Packs(commands.Cog):
     @app_commands.guild_only()
     async def packs(self, interaction: discord.Interaction):
         await interaction.response.defer(ephemeral=True)
-        points = await db.get_game_points(interaction.guild_id, interaction.user.id)
-        await interaction.followup.send(embed=main_embed(points), view=PacksView(interaction.user.id), ephemeral=True)
+        try:
+            points = await db.get_game_points(interaction.guild_id, interaction.user.id)
+            await interaction.followup.send(embed=main_embed(points), view=PacksView(interaction.user.id), ephemeral=True)
+        except Exception as e:
+            traceback.print_exc()
+            await interaction.followup.send(f"❌ تعذر فتح البكجات: `{type(e).__name__}: {str(e)[:150]}`", ephemeral=True)
 
 
 async def setup(bot):
