@@ -273,6 +273,8 @@ DEFAULT_ADMIN = {
     "text_prefix": "",          # بادئة اختيارية قبل الاختصار (مثل: !)
     "commands": {},             # اسم الأمر -> DEFAULT_ADMIN_CMD (المعدّل فقط)
     "log": {"enabled": False, "category_id": 0, "channels": {}, "disabled": []},
+    # أوامر الأعضاء (/profile و/daily وغيرها): نفس نظام الأوامر الإدارية بس بإعدادات مستقلة
+    "member": {"text_enabled": True, "text_prefix": "", "commands": {}},
 }
 DEFAULT_ADMIN_CMD = {
     "enabled": True,
