@@ -13,6 +13,7 @@ try:
     from cogs.dash_messages import open_messages
     from cogs.dash_shop import open_shop
     from cogs.dash_decor import open_decor
+    from cogs.dash_events import open_events
     from cogs.dash_games import open_games
     from cogs.dash_admin import open_admin, open_member
 except ImportError:  # لو الكوجز في نفس مجلد المشروع
@@ -23,6 +24,7 @@ except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_messages import open_messages
     from dash_shop import open_shop
     from dash_decor import open_decor
+    from dash_events import open_events
     from dash_games import open_games
     from dash_admin import open_admin, open_member
 
@@ -37,6 +39,7 @@ def main_embed() -> discord.Embed:
                      "💬 **الرسائل التلقائية** — تنبيهات الحماية والتحذيرات والعقوبات\n"
                      "🛒 **المتجر** — رتبة المرجع اللي تنشأ تحتها رتب العائلات والكلانات\n"
                      "🎮 **الألعاب** — رومات الألعاب وروم الفعاليات\n"
+                     "🎉 **الأحداث** — تفعيل أحداث المواسم (مثل الصقيع الأول) وأطقمها الخاصة في المتجر\n"
                      "🛡️ **الحماية** — منع الروابط والدعوات والكلمات + تحويل السوشل\n"
                      "👮 **الإدارة** — الرتب الإدارية، تخصيص كل أمر إداري، اختصارات نصية، وسجلات السيرفر\n"
                      "👥 **أوامر الأعضاء** — تعطيل/تخصيص `/profile` و`/daily` و`/shop` وغيرها: رتب، قنوات، اختصارات نصية\n"
@@ -377,6 +380,7 @@ SECTIONS = [
     ("🛒 المتجر", "رتبة إنشاء رتب العائلات والكلانات والرتب الخاصة", "🛒", "shop"),
     ("🎨 التزيين", "ألقاب المتجر (الإطارات والخلفيات جاهزة) وأسعارها", "🎨", "decor"),
     ("🎮 الألعاب", "رومات الألعاب وروم الفعاليات", "🎮", "games"),
+    ("🎉 الأحداث", "تفعيل أحداث المواسم وأطقمها الخاصة (الصقيع الأول...)", "🎉", "events"),
     ("🛡️ الحماية والتعديل الآلي", "الروابط والدعوات والكلمات وتحويل السوشل", "🛡️", "automod"),
     ("👮 الإدارة", "الرتب الإدارية، تخصيص الأوامر، اختصارات نصية، سجلات السيرفر", "👮", "admin"),
     ("👥 أوامر الأعضاء", "تخصيص الأوامر العامة: رتب، قنوات، اختصارات نصية", "👥", "members"),
@@ -405,6 +409,8 @@ class DashboardSelectMenu(discord.ui.Select):
             await open_decor(interaction, show_main)
         elif sel == "games":
             await open_games(interaction, show_main)
+        elif sel == "events":
+            await open_events(interaction, show_main)
         elif sel == "automod":
             st = await db.get_guild_settings(interaction.guild_id)
             await edit_reply(interaction, content=None, embed=build_automod_embed(st), view=AutoModSettingsView())

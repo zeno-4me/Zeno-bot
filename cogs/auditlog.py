@@ -117,7 +117,7 @@ def fmt_val(v) -> str:
 
 SETTING_AR = {
     "welcome_config": "الترحيب والمغادرة", "level_config": "اللفل والخبرة", "messages_config": "الرسائل التلقائية",
-    "shop_config": "المتجر", "games_config": "الألعاب", "link_embed_config": "تحويل روابط السوشل", "admin_config": "الإدارة",
+    "shop_config": "المتجر", "games_config": "الألعاب", "events_config": "الأحداث", "link_embed_config": "تحويل روابط السوشل", "admin_config": "الإدارة",
     "log_channel_id": "قناة السجلات القديمة", "auto_role_id": "الرتبة التلقائية", "automod_enabled": "الحماية العامة",
     "anti_links": "منع الروابط", "anti_invites": "منع الدعوات", "anti_spam": "منع السبام",
     "automod_badwords": "الكلمات الممنوعة", "link_embed_enabled": "تحويل الروابط", "text_xp_enabled": "خبرة الكتابة",

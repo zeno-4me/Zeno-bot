@@ -42,8 +42,9 @@ COLORS = {
 
 # ═══════════════════════════ الإطارات (30) ═══════════════════════════
 # shape: شكل الصورة، deco: زخارف، bar: شكل شريط اللفل، num: شكل رقم اللفل، base: لونه الأصلي (تدرج)
-def _f(i, name, shape, deco, bar, num, base):
-    return dict(id=f"f{i:02d}", name=name, shape=shape, deco=tuple(deco), bar=bar, num=num, base=base)
+def _f(i, name, shape, deco, bar, num, base, hidden=False):
+    # hidden=True: إطار حصري يطلع بس مع طقم (ما يظهر في قائمة إطارات /store ولا ينباع لوحده)
+    return dict(id=f"f{i:02d}", name=name, shape=shape, deco=tuple(deco), bar=bar, num=num, base=base, hidden=hidden)
 
 
 FRAMES = [
@@ -77,6 +78,8 @@ FRAMES = [
     _f(28, "المربع المشع", "squircle", ["rays"], "blocks", "squircle", ((130, 225, 255), (30, 100, 230))),
     _f(29, "الثماني الملكي", "octagon", ["crown"], "notch", "octagon", ((120, 245, 215), (230, 180, 60))),
     _f(30, "الإمبراطور", "scallop", ["crown", "rays"], "glow", "star8", ((255, 235, 150), (220, 40, 50))),
+    # حصري للأطقم فقط (hidden): قبعة سانتا + فرو + ثلج يتساقط + ضباب صقيع داخل الصورة + شريط بلّوري
+    _f(31, "الصقيع الأول", "circle", ["frost"], "frost", "ice", ((214, 244, 255), (64, 148, 236)), hidden=True),
 ]
 FRAME_BY_ID = {f["id"]: f for f in FRAMES}
 
@@ -92,8 +95,10 @@ BG_NAME = {k: n for k, n in BACKGROUNDS}
 # ═══════════════════════════ الأطقم (إطار + خلفية بطابع عمل) ═══════════════════════════
 # frame: شكل الإطار من الـ30، pal: ألوان الإطار بهذا الطقم
 # n: رقم ثابت للطقم (لا يتغير أبداً، الجديد ياخذ رقم جديد) • title: لقب الطقم (ينعطى معه ويتجهز معه)
-def _s(n, key, name, kind, frame, pal, title=""):
-    return dict(n=n, key=key, name=name, kind=kind, frame=frame, pal=pal, title=title)
+def _s(n, key, name, kind, frame, pal, title="", glass=None, sale=True, price=None, event=None):
+    # glass: قوة تعتيم الزجاج فوق الخلفية (افتراضي 0.6) • أقل = الصورة تبان أكثر
+    # sale=False: الطقم ما ينباع في /store (حصري للحدث، ينعطى بالأمر Zc.Set) • price: سعر خاص بدل PRICE_SET
+    return dict(n=n, key=key, name=name, kind=kind, frame=frame, pal=pal, title=title, glass=glass, sale=sale, price=price, event=event)
 
 
 SETS = [
@@ -114,12 +119,30 @@ SETS = [
     _s(14, "death_note", "Death Note", "anime", "f18", ((236, 236, 242), (156, 18, 36)), "الذكاء نفسه"),
     _s(16, "demon_slayer", "Demon Slayer", "anime", "f19", ((255, 206, 120), (206, 22, 34)), "صائد الشياطين"),
     _s(17, "hellsing", "Hellsing", "anime", "f29", ((255, 74, 88), (112, 0, 16)), "ملك اللاحياة"),
+    # طقم الكريسمس (حدث) — خلفية assets/backgrounds/set_first_frost.jpg
+    _s(18, "first_frost", "الصقيع الأول", "event", "f31", ((220, 245, 255), (70, 150, 238)), "ناجي الصقيع الأول", glass=0.42, sale=False, price=4500, event="first_frost"),
 ]
 SET_BY_KEY = {s["key"]: s for s in SETS}
+
+# ═══════════════════════════ الأحداث (تتفعل من /dashboard ← 🎉 الأحداث) ═══════════════════════════
+# كل حدث: اسمه + وصف + أطقمه الخاصة. الطقم يظهر للأعضاء في /store ← «الأطقم الخاصة» بس والحدث مفعّل.
+# ملاحظة: اللي اشترى الطقم يبقى عنده حتى بعد إيقاف الحدث (يجهّزه من /inventory).
+EVENTS = {
+    "first_frost": dict(key="first_frost", name="الصقيع الأول", emoji="❄️",
+                        desc="حدث الكريسمس: طقم «الصقيع الأول» (إطار قبعة سانتا + خلفية + لقب ناجي الصقيع الأول)."),
+}
+EVENT_SETS = {}
+for _st in SETS:
+    if _st.get("event"):
+        EVENT_SETS.setdefault(_st["event"], []).append(_st)
 
 
 # ألقاب الأطقم تنحفظ في eq_title كرقم سالب = -n للطقم (ألقاب الداشبورد موجبة)
 SET_BY_N = {s["n"]: s for s in SETS}
+
+
+def set_price(st: dict) -> int:
+    return int(st.get("price") or PRICE_SET)
 
 
 def set_title_id(key: str) -> int:
@@ -450,6 +473,14 @@ def unit_shape(kind: str):
             r = 1.0 if i % 2 == 0 else inner
             v.append((r * math.cos(a), r * math.sin(a)))
         pts = _chaikin(v, 3)
+    elif kind == "ice":
+        # بلور جليد: 6 بلورات كبيرة + 6 صغيرة بحواف حادة (بدون تنعيم)
+        pts = []
+        for k in range(6):
+            a0 = math.radians(60 * k - 90)
+            for da, r in ((0, 1.0), (15, 0.855), (30, 0.93), (45, 0.855)):
+                a = a0 + math.radians(da)
+                pts.append((r * math.cos(a), r * math.sin(a)))
     elif kind == "shield":
         v = [(-0.92, -0.80), (0.92, -0.80), (0.92, 0.02), (0.60, 0.62), (0.0, 1.0), (-0.60, 0.62), (-0.92, 0.02)]
         pts = _recenter(_chaikin(v, 4))
@@ -600,6 +631,19 @@ def _bar_shapes(style, bw, bh):
             x = step * (i + 0.5)
             hh = bh if i % 4 == 0 else bh * 0.66
             d.rectangle((x - step * 0.2, (bh - hh) / 2, x + step * 0.2, (bh + hh) / 2), fill=255)
+    elif style == "frost":
+        # أعمدة بلّورية مدببة من فوق وتحت بارتفاعات متبادلة
+        n = 24
+        step = bw / n
+        gap = P(2.5)
+        for i in range(n):
+            x0 = i * step
+            w = step - gap
+            hh = bh if i % 2 == 0 else bh * 0.72
+            top, bot = (bh - hh) / 2, (bh + hh) / 2
+            sh = hh * 0.24
+            d.polygon([(x0 + w / 2, top), (x0 + w, top + sh), (x0 + w, bot - sh), (x0 + w / 2, bot),
+                       (x0, bot - sh), (x0, top + sh)], fill=255)
     elif style == "glow":
         t = int(bh * 0.30)
         d.rounded_rectangle((0, (bh - t) // 2, bw - 1, (bh + t) // 2), radius=t // 2, fill=255)
@@ -644,6 +688,135 @@ def _placeholder_avatar(size, accent):
     return im
 
 
+
+# ═══════════════════════════ فن إطار «الصقيع الأول» (f31) ═══════════════════════════
+def _snowflake(d, x, y, r, w):
+    """ندفة ثلج سداسية بفروع (خطوط على قناع L)."""
+    for i in range(6):
+        a = math.pi * i / 3 + math.pi / 6
+        d.line((x, y, x + math.cos(a) * r, y + math.sin(a) * r), fill=255, width=w)
+        for t, bl in ((0.52, 0.40), (0.80, 0.26)):
+            bx, by = x + math.cos(a) * r * t, y + math.sin(a) * r * t
+            for sg in (-1, 1):
+                b = a + sg * math.radians(55)
+                d.line((bx, by, bx + math.cos(b) * r * bl, by + math.sin(b) * r * bl), fill=255, width=w)
+    d.ellipse((x - w, y - w, x + w, y + w), fill=255)
+
+
+def _frost_layer(cv, pos, mask, top, bottom, edge=(16, 38, 92), grow=1.6):
+    """يلصق عنصر جليدي: حد داكن + تدرج عمودي."""
+    k = P(grow) * 2 + 1
+    paint(cv, pos, mask.filter(ImageFilter.MaxFilter(k)), edge, alpha=0.6)
+    paint(cv, pos, mask, (top, bottom), mode="v")
+
+
+def _bez(p0, p1, p2, n=28):
+    return [((1 - t) ** 2 * p0[0] + 2 * (1 - t) * t * p1[0] + t * t * p2[0],
+             (1 - t) ** 2 * p0[1] + 2 * (1 - t) * t * p1[1] + t * t * p2[1]) for t in (i / n for i in range(n + 1))]
+
+
+def _frost_back(cv, ox, oy, Z, c, R):
+    pass
+
+
+def _frost_art(cv, ox, oy, Z, c, R, T):
+    """قبعة سانتا فوق الإطار + ثلج يتساقط حوله وفوقه."""
+    import random
+    rng = random.Random(12)
+    circ = lambda r: shape_mask("circle", (Z, Z), c, c, r)
+    u = lambda v: P(v)
+
+    # 1) ضباب صقيع ناعم على حواف الصورة + خط لمعة داخلي
+    fog = ImageChops.subtract(circ(R - T + P(1)), circ(R - T - P(16)).filter(ImageFilter.GaussianBlur(P(8))))
+    paint(cv, (ox, oy), fog, (226, 243, 255), alpha=0.55)
+    line = ImageChops.subtract(circ(R - T - P(3)), circ(R - T - P(5)))
+    paint(cv, (ox, oy), line, (255, 255, 255), alpha=0.7)
+
+    # 2) جسم القبعة الأحمر (مائل ومتدلي للجهة اليمنى)
+    pt = lambda x, y: (c + u(x), c + u(y))
+    L, M, D, Rb = (-82, -70), (4, -176), (92, -112), (86, -62)
+    path = (_bez(pt(*L), pt(-84, -170), pt(*M)) + _bez(pt(*M), pt(88, -190), pt(*D))[1:]
+            + _bez(pt(*D), pt(70, -120), pt(*Rb))[1:]
+            + [(c + math.cos(a) * (R - P(2)), c + math.sin(a) * (R - P(2)))
+               for a in (math.radians(-36 - 124 * i / 24) for i in range(25))])
+    hat = Image.new("L", (Z, Z), 0)
+    ImageDraw.Draw(hat).polygon(path, fill=255)
+    hat = hat.filter(ImageFilter.GaussianBlur(P(1.2))).point(lambda v: 255 if v > 120 else 0)
+    _frost_layer(cv, (ox, oy), hat, (240, 70, 74), (158, 18, 36), edge=(70, 8, 20), grow=1.8)
+    # ظل وثنية على القبعة
+    fold = Image.new("L", (Z, Z), 0)
+    fd = ImageDraw.Draw(fold)
+    fd.line(_bez(pt(-34, -86), pt(-22, -140), pt(-2, -168)), fill=255, width=P(3))
+    fd.line(_bez(pt(30, -78), pt(54, -112), pt(70, -140)), fill=255, width=P(2.4))
+    paint(cv, (ox, oy), ImageChops.multiply(fold, hat), (110, 8, 24), alpha=0.55)
+    hl = Image.new("L", (Z, Z), 0)
+    ImageDraw.Draw(hl).line(_bez(pt(-62, -100), pt(-60, -146), pt(-30, -168)), fill=255, width=P(3.2))
+    paint(cv, (ox, oy), ImageChops.multiply(hl, hat), (255, 150, 150), alpha=0.7)
+
+    # 3) الفرو الأبيض (شريط مموّج فوق الحلقة) + بومبوم
+    fur = Image.new("L", (Z, Z), 0)
+    a0, a1, n = math.radians(-160), math.radians(-22), 260
+    out_, in_ = [], []
+    for i in range(n + 1):
+        t = i / n
+        th = a0 + (a1 - a0) * t
+        env = math.sin(math.pi * t) ** 0.35
+        bump = abs(math.sin(t * math.pi * 9)) ** 0.7
+        ro = R + P(5) + P(11) * env + P(2.5) * bump
+        ri = R - P(6) - P(10) * env - P(3) * (1 - bump)
+        out_.append((c + math.cos(th) * ro, c + math.sin(th) * ro))
+        in_.append((c + math.cos(th) * ri, c + math.sin(th) * ri))
+    ImageDraw.Draw(fur).polygon(out_ + in_[::-1], fill=255)
+    fur = fur.filter(ImageFilter.GaussianBlur(P(1.6))).point(lambda v: 255 if v > 115 else 0)
+    _frost_layer(cv, (ox, oy), fur, (255, 255, 255), (204, 224, 246), edge=(40, 60, 110), grow=1.8)
+    tex = Image.new("L", (Z, Z), 0)
+    td = ImageDraw.Draw(tex)
+    for _ in range(46):
+        th = rng.uniform(a0, a1)
+        rr = R + P(rng.uniform(-8, 12))
+        x, y = c + math.cos(th) * rr, c + math.sin(th) * rr
+        td.ellipse((x - P(1.5), y - P(1.5), x + P(1.5), y + P(1.5)), fill=255)
+    paint(cv, (ox, oy), ImageChops.multiply(tex, fur), (150, 190, 236), alpha=0.8)
+    pom = Image.new("L", (Z, Z), 0)
+    pd = ImageDraw.Draw(pom)
+    px, py = c + u(D[0]), c + u(D[1])
+    for k in range(9):
+        a = 2 * math.pi * k / 9
+        pd.ellipse((px + math.cos(a) * P(8) - P(8.5), py + math.sin(a) * P(8) - P(8.5),
+                    px + math.cos(a) * P(8) + P(8.5), py + math.sin(a) * P(8) + P(8.5)), fill=255)
+    pd.ellipse((px - P(12), py - P(12), px + P(12), py + P(12)), fill=255)
+    _frost_layer(cv, (ox, oy), pom, (255, 255, 255), (206, 226, 248), edge=(40, 60, 110), grow=1.8)
+
+    # 4) ثلج يتساقط: نقاط بأحجام مختلفة + كم ندفة + ثلج متراكم على القبعة
+    sn = Image.new("L", (Z, Z), 0)
+    sd = ImageDraw.Draw(sn)
+    big = Image.new("L", (Z, Z), 0)
+    bd = ImageDraw.Draw(big)
+    for _ in range(70):
+        ang = rng.uniform(0, 2 * math.pi)
+        rad = R + P(rng.uniform(-70, 62)) * rng.random() ** 0.5
+        x, y = c + math.cos(ang) * rad * 1.05, c + math.sin(ang) * rad
+        if y > c + R + P(22):
+            continue
+        r = P(rng.choice((1.3, 1.6, 2.0, 2.4, 3.0, 3.8)))
+        (bd if r > P(2.7) else sd).ellipse((x - r, y - r, x + r, y + r), fill=255)
+    paint(cv, (ox, oy), big.filter(ImageFilter.MaxFilter(P(1.2) * 2 + 1)), (30, 56, 110), alpha=0.5)
+    paint(cv, (ox, oy), sn, (255, 255, 255), alpha=0.9)
+    paint(cv, (ox, oy), big, (255, 255, 255))
+    fl = Image.new("L", (Z, Z), 0)
+    fdd = ImageDraw.Draw(fl)
+    for ang, rad, sz in ((195, 34, 13), (-8, 38, 11), (150, 40, 9), (-176, 60, 7)):
+        a = math.radians(ang)
+        _snowflake(fdd, c + math.cos(a) * (R + P(rad)), c + math.sin(a) * (R + P(rad)), P(sz), P(1.7))
+    _frost_layer(cv, (ox, oy), fl, (255, 255, 255), (186, 222, 255), grow=1.4)
+    sp = Image.new("L", (Z, Z), 0)
+    spd = ImageDraw.Draw(sp)
+    for ang, rad, sz in ((20, 10, 9), (205, 16, 7), (130, 26, 6)):
+        a = math.radians(ang)
+        _star4(spd, c + math.cos(a) * (R + P(rad)), c + math.sin(a) * (R + P(rad)), P(sz))
+    paint(cv, (ox, oy), sp, (255, 255, 255))
+
+
 def draw_avatar_frame(cv, avatar_img, fr, pal):
     kind = fr["shape"]
     Z = P(2 * 190)
@@ -666,6 +839,8 @@ def draw_avatar_frame(cv, avatar_img, fr, pal):
     halo = "halo" in fr["deco"]
     glow = ImageChops.lighter(ring, deco).filter(ImageFilter.GaussianBlur(P(10 if halo else 7)))
     paint(cv, (ox, oy), glow, pal[1], alpha=0.95 if halo else 0.6)
+    if "frost" in fr["deco"]:
+        _frost_back(cv, ox, oy, Z, c, R)
     # 3) الصورة بقص شكل الإطار
     D = 2 * (R - T) + P(2)
     av = ImageOps.fit(avatar_img.convert("RGB"), (D, D), Image.LANCZOS)
@@ -681,6 +856,8 @@ def draw_avatar_frame(cv, avatar_img, fr, pal):
     # لمعة خفيفة
     sheen = ImageChops.multiply(ring, _grad_l(Z, Z, "d").point(lambda v: max(0, 200 - v * 2)))
     paint(cv, (ox, oy), sheen, (255, 255, 255), alpha=0.5)
+    if "frost" in fr["deco"]:
+        _frost_art(cv, ox, oy, Z, c, R, T)
 
 
 def draw_badge(cv, cx, cy, r, kind, pal, label):
@@ -790,7 +967,8 @@ def render_card_sync(info: dict, frame=None, color="base", bg=None, title=None) 
 
     # الأطقم خلفيتها صورة عمل: زجاج أخف ضبابية عشان الرسمة تبان من وراه، مع تعتيم أقوى للقراءة
     if bg and str(bg).startswith("set:"):
-        glass(cv, (24, 24, 686, 396), 30, strength=0.6, blur=4)
+        _st = SET_BY_KEY.get(str(bg)[4:]) or {}
+        glass(cv, (24, 24, 686, 396), 30, strength=_st.get("glass") or 0.6, blur=4)
     else:
         glass(cv, (24, 24, 686, 396), 30)
 

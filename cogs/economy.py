@@ -152,5 +152,44 @@ class Economy(commands.Cog):
         except discord.HTTPException:
             pass
 
+    # ───────────── الأمر السري للمالك: Zc.Set ─────────────
+    # الاستخدام:  Zc.Set @عضو first_frost   (يعطي العضو طقم «الصقيع الأول»: إطار + خلفية + لقب)
+    #             Zc.Set @عضو                (بدون اسم = طقم الصقيع الأول)
+    # يقبل منشن أو آيدي. لغير المالك: ما يرد أبداً.
+    @commands.Cog.listener("on_message")
+    async def zc_set(self, message: discord.Message):
+        if message.author.bot or not message.guild:
+            return
+        content = message.content.strip()
+        if not content.lower().startswith("zc.set"):
+            return
+        if not await self.bot.is_owner(message.author):
+            return
+        try:
+            from cogs import profile_art as pa
+        except ImportError:
+            import profile_art as pa
+        rest = content[len("zc.set"):].strip()
+        target_id = message.mentions[0].id if message.mentions else None
+        if target_id is None:
+            m = re.search(r"\b(\d{15,21})\b", rest)
+            target_id = int(m.group(1)) if m else None
+        key = re.sub(r"<@!?\d+>|\b\d{15,21}\b", "", rest).strip().lower() or "first_frost"
+        st = pa.SET_BY_KEY.get(key)
+        if target_id is None or not st:
+            keys = " • ".join(pa.SET_BY_KEY)
+            return await message.reply(f"الاستخدام: `Zc.Set @عضو first_frost`\nالأطقم: {keys}", mention_author=False, delete_after=20)
+        gid = message.guild.id
+        new = await db.grant_items(gid, target_id, [f"frame:{st['frame']}:set:{key}", f"set:{key}"])
+        await message.channel.send(
+            f"❄️ <@{target_id}> " + (f"أخذ طقم **{st['name']}** (إطار + خلفية + لقب) — يجهّزه من /inventory." if new
+                                   else f"يملك طقم **{st['name']}** من قبل."),
+            allowed_mentions=discord.AllowedMentions.none(), delete_after=15)
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
+
+
 async def setup(bot):
     await bot.add_cog(Economy(bot))

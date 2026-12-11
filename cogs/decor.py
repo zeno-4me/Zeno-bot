@@ -203,6 +203,7 @@ class ProfileView(discord.ui.View):
 
 # ═══════════════════════════ لوحة المتجر / الحقيبة ═══════════════════════════
 TABS_STORE = (("frame", "الإطارات", "🖼️"), ("bg", "الخلفيات", "🌄"), ("set", "الأطقم", "🎁"), ("title", "الألقاب", "🏷️"))
+TAB_SPECIAL = (("special", "الأطقم الخاصة", "❄️"),)      # يظهر في المتجر بس لو فيه حدث مفعّل
 TABS_INV = (("frame", "الإطارات", "🖼️"), ("bg", "الخلفيات", "🌄"), ("title", "الألقاب", "🏷️"))
 
 
@@ -238,7 +239,7 @@ class ColorSelect(discord.ui.Select):
 
 
 class DecorView(discord.ui.View):
-    def __init__(self, user: discord.Member, info: dict, mode: str, items: set, titles: list):
+    def __init__(self, user: discord.Member, info: dict, mode: str, items: set, titles: list, events_cfg: Optional[dict] = None):
         super().__init__(timeout=600)
         self.user, self.info, self.mode, self.items, self.titles = user, info, mode, items, titles
         self.store = mode == "store"
@@ -246,7 +247,24 @@ class DecorView(discord.ui.View):
         self.sel = {}
         self.eq = dict(frame=info["eq_frame"], bg=info["eq_bg"], title=info["eq_title"])
         self.pages = 1
+        self.set_events(events_cfg or {})
         self.build()
+
+    def set_events(self, cfg: dict):
+        """أطقم الأحداث المفعّلة حالياً + أسعارها (تتحدث عند فتح اللوحة وعند أي شراء)."""
+        active = set(cfg.get("active") or [])
+        self.ecfg = cfg
+        self.special = [st for ev, sets in pa.EVENT_SETS.items() if ev in active for st in sets]
+        if self.tab == "special" and not self.special:
+            self.tab, self.page = "frame", 0
+
+    def special_price(self, st: dict) -> int:
+        custom = (self.ecfg.get("prices") or {}).get(st.get("event") or "")
+        try:
+            custom = int(custom or 0)
+        except (TypeError, ValueError):
+            custom = 0
+        return custom if custom > 0 else pa.set_price(st)
 
     # ───── أمان ─────
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
@@ -268,7 +286,7 @@ class DecorView(discord.ui.View):
         out = []
         if self.store:
             if t == "frame":
-                for i, f in enumerate(pa.FRAMES, 1):
+                for i, f in enumerate([x for x in pa.FRAMES if not x.get("hidden")], 1):
                     own = owns_shape(it, f["id"])
                     out.append(discord.SelectOption(label=f"{i}. {f['name']}", value=f["id"],
                                                     description=f"✅ تملكه • ألوان إضافية {pa.PRICE_RECOLOR:,}$" if own else f"من {pa.PRICE_FRAME:,}$",
@@ -280,11 +298,20 @@ class DecorView(discord.ui.View):
                                                     default=self.sel.get("bg") == k))
             elif t == "set":
                 for s in pa.SETS:
+                    if not s.get("sale", True):      # أطقم الأحداث الحصرية ما تنباع
+                        continue
                     own = f"set:{s['key']}" in it and f"frame:{s['frame']}:set:{s['key']}" in it
-                    kind = "🎮" if s["kind"] == "game" else "🎌"
+                    kind = {"game": "🎮", "event": "❄️"}.get(s["kind"], "🎌")
                     out.append(discord.SelectOption(label=s["name"], value=s["key"], emoji=kind,
-                                                    description="✅ تملكه" if own else f"إطار + خلفية{' + لقب' if s['title'] else ''} • {pa.PRICE_SET:,}$",
+                                                    description="✅ تملكه" if own else f"إطار + خلفية{' + لقب' if s['title'] else ''} • {pa.set_price(s):,}$",
                                                     default=self.sel.get("set") == s["key"]))
+            elif t == "special":
+                for s in self.special:
+                    own = f"set:{s['key']}" in it and f"frame:{s['frame']}:set:{s['key']}" in it
+                    ev = pa.EVENTS.get(s.get("event") or "", {})
+                    out.append(discord.SelectOption(label=s["name"], value=s["key"], emoji=ev.get("emoji", "🎁"),
+                                                    description="✅ تملكه" if own else f"إطار + خلفية{' + لقب' if s['title'] else ''} • {self.special_price(s):,}$",
+                                                    default=self.sel.get("special") == s["key"]))
             elif t == "title":
                 for ti in self.titles:
                     out.append(discord.SelectOption(label=ti["name"][:100], value=str(ti["id"]),
@@ -327,7 +354,7 @@ class DecorView(discord.ui.View):
     # ───── بناء المكونات ─────
     def build(self):
         self.clear_items()
-        tabs = TABS_STORE if self.store else TABS_INV
+        tabs = (TABS_STORE + TAB_SPECIAL if self.special else TABS_STORE) if self.store else TABS_INV
         for key, label, emoji in tabs:
             b = discord.ui.Button(label=label, emoji=emoji, row=0,
                                   style=discord.ButtonStyle.primary if key == self.tab else discord.ButtonStyle.secondary)
@@ -339,7 +366,7 @@ class DecorView(discord.ui.View):
         self.page = min(self.page, self.pages - 1)
         chunk = opts[self.page * PAGE:(self.page + 1) * PAGE]
         if chunk:
-            ph = {"frame": "🖼️ اختر الإطار", "bg": "🌄 اختر الخلفية", "set": "🎁 اختر الطقم", "title": "🏷️ اختر اللقب"}[self.tab]
+            ph = {"frame": "🖼️ اختر الإطار", "bg": "🌄 اختر الخلفية", "set": "🎁 اختر الطقم", "special": "❄️ اختر الطقم الخاص", "title": "🏷️ اختر اللقب"}[self.tab]
             if self.pages > 1:
                 ph += f" ({self.page + 1}/{self.pages})"
             self.add_item(ItemSelect(chunk, ph))
@@ -418,7 +445,7 @@ class DecorView(discord.ui.View):
                 return dict(price=0, keys=[], owned=True, equip={"title": int(s)}, label=self._tname(s)) if f"title:{s}" in it else None
             return None
         if t == "frame":
-            if s not in pa.FRAME_BY_ID or self.color not in pa.COLORS:
+            if s not in pa.FRAME_BY_ID or self.color not in pa.COLORS or pa.FRAME_BY_ID[s].get("hidden"):
                 return None
             key = f"frame:{s}:{self.color}"
             pr = frame_price(it, s, self.color)
@@ -430,6 +457,16 @@ class DecorView(discord.ui.View):
             return dict(price=0 if s in it else pa.PRICE_BG, keys=[s], owned=s in it, equip={"bg": s}, label=bg_label(s))
         if t == "set":
             st = pa.SET_BY_KEY.get(s)
+            if not st or not st.get("sale", True):
+                return None
+            fk, bk = f"frame:{st['frame']}:set:{s}", f"set:{s}"
+            owned = fk in it and bk in it
+            equip = {"frame": f"{st['frame']}:set:{s}", "bg": f"set:{s}"}
+            if st["title"]:
+                equip["title"] = pa.set_title_id(s)
+            return dict(price=0 if owned else pa.set_price(st), keys=[fk, bk], owned=owned, equip=equip, label=f"طقم {st['name']}")
+        if t == "special":
+            st = next((x for x in self.special if x["key"] == s), None)
             if not st:
                 return None
             fk, bk = f"frame:{st['frame']}:set:{s}", f"set:{s}"
@@ -437,7 +474,7 @@ class DecorView(discord.ui.View):
             equip = {"frame": f"{st['frame']}:set:{s}", "bg": f"set:{s}"}
             if st["title"]:
                 equip["title"] = pa.set_title_id(s)
-            return dict(price=0 if owned else pa.PRICE_SET, keys=[fk, bk], owned=owned, equip=equip, label=f"طقم {st['name']}")
+            return dict(price=0 if owned else self.special_price(st), keys=[fk, bk], owned=owned, equip=equip, label=f"طقم {st['name']}")
         if t == "title":
             ti = next((x for x in self.titles if str(x["id"]) == s), None)
             if not ti:
@@ -507,9 +544,10 @@ class DecorView(discord.ui.View):
         gid, uid = interaction.guild_id, self.user.id
         self.items = await db.get_user_items(gid, uid)
         self.titles = await db.list_cosmetic_titles(gid)
+        self.set_events(await db.get_events_cfg(gid))      # الحدث ممكن انوقف وهو فاتح اللوحة
         p = self.plan()
         if p is None:
-            return await self.refresh(interaction)
+            return await self.refresh(interaction, "⚠️ هذا الطقم الخاص ما عاد متاح (الحدث انتهى).")
         note = None
         if not p["owned"]:
             res = await db.buy_items(gid, uid, p["keys"], p["price"])
@@ -539,7 +577,7 @@ async def open_panel(interaction: discord.Interaction, mode: str):
     info = await build_info(interaction.client, interaction.guild, member)
     items = await db.get_user_items(interaction.guild_id, member.id)
     titles = await db.list_cosmetic_titles(interaction.guild_id)
-    view = DecorView(member, info, mode, items, titles)
+    view = DecorView(member, info, mode, items, titles, await db.get_events_cfg(interaction.guild_id))
     emb, file = await view.compose()
     await interaction.followup.send(embed=emb, file=file, view=view, ephemeral=True)
 
