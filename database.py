@@ -655,6 +655,7 @@ class Database:
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS shop_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS admin_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS games_config TEXT DEFAULT '{}';",
+                "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS events_config TEXT DEFAULT '{}';",
                 "CREATE INDEX IF NOT EXISTS idx_shortcuts_guild ON shortcuts (guild_id);",
                 "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_shortcuts ON shop_shortcuts (guild_id, lower(trigger_text));",
                 "CREATE INDEX IF NOT EXISTS idx_shop_shortcuts_asset ON shop_shortcuts (asset_id);",
@@ -745,7 +746,7 @@ class Database:
         except Exception:
             res['link_embed_config'] = {}
 
-        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config', 'admin_config', 'games_config'):
+        for col in ('welcome_config', 'level_config', 'messages_config', 'shop_config', 'admin_config', 'games_config', 'events_config'):
             try:
                 v = res.get(col)
                 res[col] = json.loads(v) if isinstance(v, str) and v else (v if isinstance(v, dict) else {})
@@ -1514,6 +1515,24 @@ class Database:
                     "ON CONFLICT DO NOTHING", [(guild_id, user_id, k, now) for k in keys])
         return "ok"
 
+    async def grant_items(self, guild_id: int, user_id: int, keys: list) -> int:
+        """يعطي عناصر مجاناً (جوائز أحداث). يرجع عدد العناصر الجديدة اللي انضافت."""
+        keys = list(dict.fromkeys(keys))
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await self._ensure_economy_row(conn, guild_id, user_id)
+                have = {r["item_key"] for r in await conn.fetch(
+                    "SELECT item_key FROM user_items WHERE guild_id = $1 AND user_id = $2 AND item_key = ANY($3::text[])",
+                    guild_id, user_id, keys)}
+                new = [k for k in keys if k not in have]
+                if new:
+                    now = time.time()
+                    await conn.executemany(
+                        "INSERT INTO user_items (guild_id, user_id, item_key, acquired_at) VALUES ($1, $2, $3, $4) "
+                        "ON CONFLICT DO NOTHING", [(guild_id, user_id, k, now) for k in new])
+        return len(new)
+
     async def set_equipped(self, guild_id: int, user_id: int, slot: str, value):
         """slot: frame | bg | title"""
         col = {"frame": "eq_frame", "bg": "eq_bg", "title": "eq_title"}[slot]
@@ -1835,6 +1854,19 @@ class Database:
     async def set_shop_cfg(self, guild_id: int, cfg: dict):
         await self.update_guild_setting(guild_id, "shop_config", cfg)
 
+    async def get_events_cfg(self, guild_id: int) -> dict:
+        """الأحداث: active = مفاتيح الأحداث المفعّلة، prices = أسعار مخصصة لأطقم الأحداث {event_key: سعر}."""
+        st = await self.get_guild_settings(guild_id)
+        cfg = deep_merge({"active": [], "prices": {}}, st.get('events_config') or {})
+        if not isinstance(cfg.get("active"), list):
+            cfg["active"] = []
+        if not isinstance(cfg.get("prices"), dict):
+            cfg["prices"] = {}
+        return cfg
+
+    async def set_events_cfg(self, guild_id: int, cfg: dict):
+        await self.update_guild_setting(guild_id, "events_config", cfg)
+
     async def get_games_cfg(self, guild_id: int) -> dict:
         """إعدادات الألعاب: channels = رومات/كاتيجوريات الألعاب (فاضية = كل الرومات)، event_channel_id = روم الفعاليات."""
         st = await self.get_guild_settings(guild_id)
@@ -1995,6 +2027,7 @@ _SETTING_DEFAULTS.update({
     "welcome_config": DEFAULT_WELCOME, "level_config": DEFAULT_LEVEL, "admin_config": DEFAULT_ADMIN,
     "shop_config": {"anchor_role_id": 0}, "link_embed_config": DEFAULT_LINK_CONFIG,
     "games_config": {"channels": [], "event_channel_id": 0},
+    "events_config": {"active": [], "prices": {}},
 })
 
 db = Database()
