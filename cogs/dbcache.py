@@ -36,6 +36,17 @@ class DbCache(commands.Cog):
                 print(f"💾 تم رفع الكاش ({res['db']}): {res['users']} عضو، {res['activity']} سجل نشاط")
         except Exception as e:
             print(f"⚠️ فشل رفع الكاش، البيانات محفوظة بالذاكرة وبتنرفع بالمحاولة الجاية: {e}")
+            return
+        await self._update_backup()
+
+    async def _update_backup(self):
+        """بعد كل رفع: نحدث النسخة الاحتياطية (فقط إذا الأساسية انستخدمت من آخر نسخ)."""
+        try:
+            await db.connect()
+            if db.pool.touched and await db.pool.sync_backup():
+                print("🗄️ تم تحديث القاعدة الاحتياطية")
+        except Exception as e:
+            print(f"⚠️ فشل تحديث الاحتياطية: {type(e).__name__}: {e}")
 
     @auto_flush.before_loop
     async def _before_auto_flush(self):
