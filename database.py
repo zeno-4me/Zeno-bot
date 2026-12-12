@@ -9,6 +9,7 @@ import discord
 import os
 import re
 import json
+import db_sync
 
 LINK_PLATFORMS = {
     "youtube": "يوتيوب شورتس",
@@ -288,10 +289,10 @@ _SETTING_DEFAULTS = {}
 
 # كل الكاشات تُمسح تلقائياً عند أي تعديل، فالمدة الطويلة آمنة وتخلي الداتابيز تنام بين الرفعات.
 # (قبل كانت 60 ثانية = استعلام كل دقيقة حتى بدون نشاط، وهذا يمنع Neon من النوم)
-SETTINGS_TTL = 1800   # ثانية
-AUTORESP_TTL = 1800
-ALIAS_TTL = 1800
-PANEL_TTL = 1800
+SETTINGS_TTL = 86400   # ثانية
+AUTORESP_TTL = 86400
+ALIAS_TTL = 86400
+PANEL_TTL = 86400
 
 # كل كم ثانية يرفع الكاش للداتابيز (يستخدمه cogs/dbcache.py)
 FLUSH_INTERVAL_MINUTES = 15
@@ -335,7 +336,10 @@ class FailoverPool:
         self._pools = {}
         self._down_until = {}
         self._lock = None
+        self._sync_lock = None
+        self._pending = None      # فيه تعديلات بالاحتياطية ما انرجعت للأساسية؟ (None = ما نعرف)
         self.active = 0
+        self.touched = True       # فيه استخدام للأساسية من آخر نسخ؟
 
     @property
     def active_name(self) -> str:
@@ -362,6 +366,62 @@ class FailoverPool:
             self._pools[i] = pool
             return pool
 
+    def _slock(self):
+        if self._sync_lock is None:
+            self._sync_lock = asyncio.Lock()
+        return self._sync_lock
+
+    async def _enter_backup(self, pool):
+        """ما نحول للاحتياطية إلا إذا فيها نسخة من البيانات، ونعلّم إنها استُخدمت."""
+        if self._pending:
+            return
+        async with self._slock():
+            async with pool.acquire() as conn:
+                state = await db_sync.read_state(conn)
+                if not state["synced"]:
+                    raise RuntimeError("الاحتياطية ما فيها نسخة من البيانات للحين")
+                await conn.execute(f"UPDATE {db_sync.STATE} SET used = TRUE WHERE id = 1")
+            self._pending = True
+
+    async def _before_primary(self, primary):
+        """قبل الرجوع للأساسية: ننقل لها اللي تغير بالاحتياطية."""
+        if len(self.urls) < 2 or not self.urls[1] or self._pending is False:
+            return
+        async with self._slock():
+            if self._pending is False:
+                return
+            try:
+                backup = await self._get_pool(1)
+                async with backup.acquire() as conn:
+                    used = (await db_sync.read_state(conn))["used"]
+            except Exception as e:
+                if self._pending:
+                    raise
+                print(f"⚠️ تعذر فحص القاعدة الاحتياطية: {e}")
+                return
+            if used:
+                await db_sync.restore(backup, primary)
+                print("✅ انرجعت تعديلات الاحتياطية للقاعدة الأساسية")
+            self._pending = False
+
+    async def sync_backup(self) -> bool:
+        """ينسخ الأساسية للاحتياطية (فقط إذا البوت شغال على الأساسية)."""
+        if len(self.urls) < 2 or not self.urls[1] or self.active != 0:
+            return False
+        primary = await self._get_pool(0)
+        await self._before_primary(primary)
+        backup = await self._get_pool(1)
+        async with self._slock():
+            if self._pending:
+                return False
+            self.touched = False
+            try:
+                done = await db_sync.to_backup(primary, backup)
+            except Exception:
+                self.touched = True
+                raise
+            return done
+
     async def _acquire_conn(self):
         now = time.time()
         order = [i for i, u in enumerate(self.urls) if u]
@@ -371,6 +431,10 @@ class FailoverPool:
         for i in order:
             try:
                 pool = await self._get_pool(i)
+                if i == 0:
+                    await self._before_primary(pool)
+                else:
+                    await self._enter_backup(pool)
                 conn = await pool.acquire()
             except Exception as e:
                 last_err = e
@@ -378,6 +442,8 @@ class FailoverPool:
                 print(f"⚠️ تعذر الاتصال بالقاعدة {'الأساسية' if i == 0 else 'الاحتياطية'}: {type(e).__name__}: {e}")
                 continue
             self._down_until.pop(i, None)
+            if i == 0:
+                self.touched = True
             if self.active != i:
                 self.active = i
                 print(f"🔁 البوت الحين يستخدم القاعدة {self.active_name}")

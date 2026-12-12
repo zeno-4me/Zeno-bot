@@ -1,4 +1,5 @@
 import os
+import time
 import asyncio
 import traceback
 import discord
@@ -140,6 +141,14 @@ if __name__ == "__main__":
         keep_alive()
         try:
             bot.run(TOKEN)
+        except discord.HTTPException as e:
+            if e.status == 429:
+                # Discord حاظرنا مؤقتاً: ننتظر بدل ما Render يعيد التشغيل بسرعة ويطوّل الحظر
+                print("⛔ Discord حاظر العنوان مؤقتاً (429). البوت بينتظر ساعة ثم يعيد المحاولة.")
+                time.sleep(3600)
+                raise SystemExit(1)
+            print("سبب كراش البوت:")
+            traceback.print_exc()
         except Exception as e:
             print("سبب كراش البوت:")
             traceback.print_exc()
