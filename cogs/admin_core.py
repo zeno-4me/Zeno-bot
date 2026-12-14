@@ -23,6 +23,9 @@ ADMIN_COMMANDS = {
     "kick":         ("👢", "طرد عضو", ("kick_members",)),
     "timeout":      ("⏳", "كتم عضو (تايم أوت)", ("moderate_members",)),
     "unmute":       ("🔊", "فك الكتم", ("moderate_members",)),
+    "unwarn":       ("✂️", "حذف تحذير واحد", ("administrator",)),
+    "giveaway":     ("🎉", "إنشاء قيفاواي", ("manage_guild",)),
+    "giveaway-end": ("🏁", "إنهاء/إعادة سحب قيفاواي", ("manage_guild",)),
     "warn":         ("⚠️", "تحذير عضو", ("manage_messages",)),
     "warnings":     ("📋", "عرض تحذيرات عضو", ()),
     "clear-warns":  ("🧹", "مسح تحذيرات عضو", ("administrator",)),
@@ -65,6 +68,9 @@ MEMBER_COMMANDS = {
     "roles":       ("🏷️", "رتب السيرفر", ()),
     "ping":        ("🏓", "سرعة البوت", ()),
     "bot":         ("🤖", "معلومات البوت", ()),
+    "help":        ("❓", "قائمة الأوامر", ()),
+    "remind":      ("⏰", "تذكير", ()),
+    "suggest":     ("💡", "اقتراح", ()),
     "poll":        ("🗳️", "استبيان سريع", ()),
 }
 assert not (set(ADMIN_COMMANDS) & set(MEMBER_COMMANDS)), "أمر موجود في القسمين"
@@ -80,7 +86,7 @@ PERM_AR = {
     "manage_emojis_and_stickers": "إدارة الإيموجي والستيكرز",
     "administrator": "مدير", "ban_members": "حظر الأعضاء", "kick_members": "طرد الأعضاء",
     "moderate_members": "كتم الأعضاء", "manage_messages": "إدارة الرسائل", "manage_channels": "إدارة القنوات",
-    "move_members": "نقل الأعضاء",
+    "move_members": "نقل الأعضاء", "manage_guild": "إدارة السيرفر",
 }
 
 MODE_AR = {

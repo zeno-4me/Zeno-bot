@@ -1,0 +1,215 @@
+"""أقسام الداشبورد: السبام/الرايد/العقوبات، الرومات المؤقتة، الاقتراحات والتذاكر."""
+import discord
+
+from database import db, reply
+from zutils import parse_duration, format_duration
+try:
+    from cogs.dash_common import NavView, ModalBase, show, onoff
+    from cogs import tempvoice as tv
+except ImportError:
+    from dash_common import NavView, ModalBase, show, onoff
+    import tempvoice as tv
+
+ACTION_WORDS = {"timeout": "timeout", "كتم": "timeout", "kick": "kick", "طرد": "kick", "ban": "ban", "حظر": "ban"}
+
+
+async def _update(guild_id: int, kind: str, **changes):
+    cfg = await db.kv_get(guild_id, kind, default={})
+    cfg.update(changes)
+    await db.kv_set(guild_id, kind, "", cfg)
+
+
+def rules_to_text(rules: dict) -> str:
+    out = []
+    for n, r in sorted(rules.items(), key=lambda x: int(x[0])):
+        dur = ""
+        if r["action"] == "timeout":
+            s = r["seconds"]
+            size, unit = next((z, u) for z, u in ((86400, "d"), (3600, "h"), (60, "m"), (1, "s")) if s % z == 0)
+            dur = f" {s // size}{unit}"
+        out.append(f"{n} = {r['action']}{dur}")
+    return "\n".join(out)
+
+
+def parse_rules(text: str) -> dict:
+    rules = {}
+    for line in filter(None, (l.strip() for l in text.splitlines())):
+        num, sep, rest = line.partition("=")
+        parts = rest.split()
+        action = ACTION_WORDS.get(parts[0].lower()) if parts else None
+        if not sep or not num.strip().isdecimal() or not action:
+            raise ValueError(line)
+        rule = {"action": action}
+        if action == "timeout":
+            rule["seconds"] = parse_duration("".join(parts[1:]))
+            if not rule["seconds"]:
+                raise ValueError(line)
+        rules[str(int(num))] = rule
+    return rules
+
+
+class NumbersModal(ModalBase):
+    """نافذة أرقام عامة: fields = [(المفتاح، العنوان، القيمة الحالية)]."""
+    def __init__(self, title, kind, fields, back):
+        super().__init__(title=title)
+        self.kind, self.back, self.inputs = kind, back, {}
+        for key, label, value in fields:
+            item = discord.ui.TextInput(label=label, default=str(value), max_length=6)
+            self.inputs[key] = item
+            self.add_item(item)
+
+    async def on_submit(self, i):
+        if not all(x.value.isdecimal() for x in self.inputs.values()):
+            return await reply(i, "❌ كل الخانات لازم أرقام.", ephemeral=True)
+        await _update(i.guild_id, self.kind, **{k: int(v.value) for k, v in self.inputs.items()})
+        await self.back(i)
+
+
+class RulesModal(ModalBase, title="العقوبات حسب عدد التحذيرات"):
+    rules = discord.ui.TextInput(label="سطر لكل عقوبة", style=discord.TextStyle.paragraph, required=False,
+                                 placeholder="3 = كتم 1h\n5 = طرد\n7 = حظر")
+
+    def __init__(self, current, back):
+        super().__init__()
+        self.back = back
+        self.rules.default = rules_to_text(current)
+
+    async def on_submit(self, i):
+        try:
+            rules = parse_rules(self.rules.value)
+        except ValueError as e:
+            return await reply(i, f"❌ سطر غير مفهوم: `{e}`\nالصيغة: `3 = كتم 1h`", ephemeral=True)
+        await _update(i.guild_id, "protect", rules=rules)
+        await self.back(i)
+
+
+async def open_protection(interaction: discord.Interaction, back):
+    gid = interaction.guild_id
+    st = await db.get_guild_settings(gid)
+    c = await db.kv_get(gid, "protect", default={})
+    emb = discord.Embed(title="🚨 السبام والرايد والعقوبات", color=discord.Color.red(),
+                        description="التشغيل والإيقاف من صفحة الحماية.")
+    emb.add_field(name=f"السبام: {onoff(st.get('anti_spam'))}", inline=False,
+                  value=f"{c.get('spam_count', 6)} رسائل خلال {c.get('spam_seconds', 8)}ث أو أكثر من "
+                        f"{c.get('max_mentions', 6)} منشن ← كتم {format_duration(c.get('spam_mute', 300))}")
+    emb.add_field(name=f"الرايد: {onoff(c.get('raid_enabled'))}", inline=False,
+                  value=f"{c.get('raid_joins', 8)} دخول خلال {c.get('raid_seconds', 20)}ث ← تنبيه في السجل وطرد "
+                        f"الحسابات الأصغر من {c.get('raid_min_age', 7)} يوم لمدة 10 دقايق (0 = تنبيه فقط)")
+    emb.add_field(name=f"العقوبات التلقائية: {onoff(c.get('punish_enabled'))}", inline=False,
+                  value=rules_to_text(c.get("rules", {})) or "ما فيه عقوبات محددة")
+    view = NavView()
+
+    async def again(i):
+        await open_protection(i, back)
+
+    async def spam_cfg(i):
+        await i.response.send_modal(NumbersModal("إعدادات السبام", "protect", [
+            ("spam_count", "عدد الرسائل", c.get("spam_count", 6)), ("spam_seconds", "خلال (ثانية)", c.get("spam_seconds", 8)),
+            ("max_mentions", "أقصى منشن بالرسالة", c.get("max_mentions", 6)),
+            ("spam_mute", "مدة الكتم (ثانية)", c.get("spam_mute", 300))], again))
+
+    async def raid_cfg(i):
+        await i.response.send_modal(NumbersModal("إعدادات الرايد", "protect", [
+            ("raid_joins", "عدد الداخلين", c.get("raid_joins", 8)), ("raid_seconds", "خلال (ثانية)", c.get("raid_seconds", 20)),
+            ("raid_min_age", "طرد الحسابات الأصغر من (يوم)", c.get("raid_min_age", 7))], again))
+
+    async def rules(i):
+        await i.response.send_modal(RulesModal(c.get("rules", {}), again))
+
+    view.add_btn("إعدادات السبام", spam_cfg, row=0, emoji="🚫")
+    view.add_btn("إعدادات الرايد", raid_cfg, row=0, emoji="🚨")
+    view.add_btn("تعديل العقوبات", rules, row=0, emoji="⚖️")
+    view.add_back(back, row=1)
+    await show(interaction, emb, view)
+
+
+async def open_tempvoice(interaction: discord.Interaction, back):
+    guild = interaction.guild
+    c = await db.kv_get(guild.id, "tempvoice", default={})
+    lobby = guild.get_channel(c.get("lobby", 0))
+    emb = discord.Embed(title="🔊 الرومات المؤقتة", color=0xD23153,
+                        description=f"**روم الإنشاء:** {lobby.mention if lobby else 'غير محدد'}\n"
+                                    "العضو يدخل روم الإنشاء فينفتح له روم خاص مع واجهة التحكم.")
+    view = NavView()
+
+    async def create(i):
+        if not i.response.is_done():
+            await i.response.defer()
+        try:
+            cat = await guild.create_category("الرومات المؤقتة")
+            text = await guild.create_text_channel("واجهة-الروم", category=cat, overwrites={
+                guild.default_role: discord.PermissionOverwrite(send_messages=False),
+                guild.me: discord.PermissionOverwrite(send_messages=True)})
+            voice = await guild.create_voice_channel("➕ إنشاء روم", category=cat)
+            await text.send(embed=tv.panel_embed(), view=tv.TempVoiceView())
+        except discord.HTTPException:
+            return await reply(i, "❌ أحتاج صلاحية إدارة القنوات والصلاحيات.", ephemeral=True)
+        await _update(guild.id, "tempvoice", lobby=voice.id)
+        await open_tempvoice(i, back)
+
+    async def pick(i):
+        v = NavView()
+        sel = discord.ui.ChannelSelect(channel_types=[discord.ChannelType.voice])
+
+        async def cb(it):
+            await _update(guild.id, "tempvoice", lobby=sel.values[0].id)
+            await open_tempvoice(it, back)
+
+        sel.callback = cb
+        v.add_item(sel)
+
+        async def again(it):
+            await open_tempvoice(it, back)
+
+        v.add_back(again, row=1)
+        await show(i, emb, v)
+
+    async def off(i):
+        await _update(guild.id, "tempvoice", lobby=0)
+        await open_tempvoice(i, back)
+
+    view.add_btn("إنشاء تلقائي", create, discord.ButtonStyle.success, row=0)
+    view.add_btn("اختيار روم موجود", pick, row=0)
+    view.add_btn("إيقاف", off, discord.ButtonStyle.danger, row=0)
+    view.add_back(back, row=1)
+    await show(interaction, emb, view)
+
+
+async def open_community(interaction: discord.Interaction, back):
+    guild = interaction.guild
+    c = await db.kv_get(guild.id, "community", default={})
+    ch = guild.get_channel(c.get("suggest_channel", 0))
+    hours = c.get("autoclose_hours", 0)
+    emb = discord.Embed(title="💡 الاقتراحات والتذاكر", color=discord.Color.blurple(), description=(
+        f"**روم الاقتراحات:** {ch.mention if ch else 'نفس روم الأمر'}\n"
+        f"**تقييم الدعم بالخاص:** {onoff(c.get('rating'))}\n"
+        f"**إغلاق التذاكر الخاملة:** {f'بعد {hours} ساعة' if hours else 'معطل'}"))
+    view = NavView()
+    sel = discord.ui.ChannelSelect(channel_types=[discord.ChannelType.text], placeholder="روم الاقتراحات",
+                                   min_values=0, row=0)
+
+    async def again(i):
+        await open_community(i, back)
+
+    async def chosen(i):
+        await _update(guild.id, "community", suggest_channel=sel.values[0].id if sel.values else 0)
+        await again(i)
+
+    async def rating(i):
+        await _update(guild.id, "community", rating=not c.get("rating"))
+        await again(i)
+
+    async def autoclose(i):
+        await i.response.send_modal(NumbersModal("الإغلاق التلقائي", "community",
+                                                 [("autoclose_hours", "بعد كم ساعة خمول (0 = إيقاف)", hours)], again))
+
+    sel.callback = chosen
+    view.add_item(sel)
+    view.add_btn("تشغيل/إيقاف التقييم", rating, row=1)
+    view.add_btn("مدة الإغلاق التلقائي", autoclose, row=1)
+    view.add_back(back, row=2)
+    await show(interaction, emb, view)
+
+
+async def setup(bot):
+    """ملف مساعد فقط."""

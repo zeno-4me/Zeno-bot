@@ -143,6 +143,7 @@ async def make_thread(session: Session, msg: discord.Message, name: str) -> Opti
         return None
     session.thread = th
     _threads[th.id] = session
+    await grant_thread_talk(th, list(session.players.values()))
     return th
 
 
@@ -159,7 +160,50 @@ async def close_thread(session: Session, delay: int = 45):
         await th.edit(locked=True, archived=True)
     except (discord.Forbidden, discord.HTTPException):
         pass
+    await restore_thread_talk(th.guild, th.id)
     _threads.pop(th.id, None)
+
+
+async def grant_thread_talk(th: discord.Thread, players: list):
+    """يعطي اللاعبين «إرسال رسائل في الثريدات» مؤقتاً لو الروم مانعها عنهم."""
+    parent, granted, failed = th.parent, {}, False
+    for m in players:
+        if parent is None or parent.permissions_for(m).send_messages_in_threads:
+            continue
+        ow = parent.overwrites_for(m)
+        before = ow.send_messages_in_threads
+        ow.send_messages_in_threads = True
+        try:
+            await parent.set_permissions(m, overwrite=ow, reason="لاعب في ثريد لعبة")
+            granted[str(m.id)] = before
+        except discord.HTTPException:
+            failed = True
+    if granted:
+        await db.kv_set(th.guild.id, "threadperm", th.id, {"channel": parent.id, "users": granted})
+    if failed:
+        try:
+            await th.send("⚠️ بعض اللاعبين ما يقدرون يكتبون. يا إدارة: فعّلوا **إرسال رسائل في الثريدات** لهذا الروم، "
+                          "أو أعطوا البوت **إدارة الصلاحيات** فيه.")
+        except discord.HTTPException:
+            pass
+
+
+async def restore_thread_talk(guild: discord.Guild, thread_id: int):
+    data = await db.kv_get(guild.id, "threadperm", thread_id)
+    if not data:
+        return
+    parent = guild.get_channel(data["channel"])
+    for uid, before in data["users"].items():
+        member = guild.get_member(int(uid))
+        if parent is None or member is None:
+            continue
+        ow = parent.overwrites_for(member)
+        ow.send_messages_in_threads = before
+        try:
+            await parent.set_permissions(member, overwrite=None if ow.is_empty() else ow)
+        except discord.HTTPException:
+            pass
+    await db.kv_del(guild.id, "threadperm", thread_id)
 
 
 def thread_may_speak(thread_id: int, user_id: int) -> Optional[bool]:

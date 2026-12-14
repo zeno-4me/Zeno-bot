@@ -116,11 +116,13 @@ SECTION_UI = {
 }
 
 
-async def show_cmds(interaction: discord.Interaction, back, section: str = "admin"):
+async def show_cmds(interaction: discord.Interaction, back, section: str = "admin", page: int = 0):
     acfg = await db.get_admin_cfg(interaction.guild_id)
     ui = SECTION_UI[section]
     lines, options = [], []
-    for key, (emoji, label, _) in SECTION_KEYS[section].items():
+    items = list(SECTION_KEYS[section].items())
+    pages = max(1, (len(items) + 24) // 25)
+    for key, (emoji, label, _) in items[page * 25:(page + 1) * 25]:
         c = cmd_cfg(acfg, key)
         mark = "🟢" if c["enabled"] else "⛔"
         mode = mode_labels(key)[c["mode"]].split(" ", 1)[1].split(" (")[0]
@@ -135,7 +137,7 @@ async def show_cmds(interaction: discord.Interaction, back, section: str = "admi
         options.append(discord.SelectOption(label=f"/{key} — {label}"[:100], value=key, emoji=emoji,
                                             description=short(f"{mode} {'• ' + ' • '.join(extra) if extra else ''}", 100)))
     emb = discord.Embed(title=ui["title"], color=ui["color"],
-                        description="اختر أمراً من القائمة لتخصيصه بالكامل.\n\n" + "\n".join(lines))
+                        description=("اختر أمراً من القائمة لتخصيصه بالكامل.\n\n" + "\n".join(lines))[:4096])
     view = NavView()
     sel = discord.ui.Select(placeholder=ui["pick"], options=options[:25], row=0)
 
@@ -149,6 +151,10 @@ async def show_cmds(interaction: discord.Interaction, back, section: str = "admi
         await (show_member(i, back) if section == "member" else show_admin(i, back))
 
     view.add_back(to_section, row=1)
+    if pages > 1:
+        async def next_page(i):
+            await show_cmds(i, back, section, (page + 1) % pages)
+        view.add_btn(f"صفحة {page + 1}/{pages} ▶", next_page, row=1)
     await show(interaction, emb, view)
 
 

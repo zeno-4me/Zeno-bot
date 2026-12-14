@@ -3,6 +3,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from zutils import DEFAULT_BADWORDS
+try:
+    from cogs.dash_extras import open_protection, open_tempvoice, open_community
+except ImportError:
+    from dash_extras import open_protection, open_tempvoice, open_community
 from database import db, reply, edit_reply, LINK_PLATFORMS
 
 try:
@@ -29,84 +34,232 @@ except ImportError:  # لو الكوجز في نفس مجلد المشروع
     from dash_admin import open_admin, open_member
 
 
-def main_embed() -> discord.Embed:
-    return discord.Embed(
-        title="⚙️ لوحة تحكم السيرفر الشاملة",
-        description=("اختر القسم الذي تريد تعديله من القائمة:\n\n"
-                     "👋 **الترحيب والمغادرة** — رسائل حسب الرتبة، نادرة، مناسبات\n"
-                     "⭐ **اللفل والخبرة** — معدلات، تنبيهات، رتب التفاعل، شكل /rank\n"
-                     "⚡ **الاختصارات** — ردود تلقائية قابلة للتعديل والحذف\n"
-                     "💬 **الرسائل التلقائية** — تنبيهات الحماية والتحذيرات والعقوبات\n"
-                     "🛒 **المتجر** — رتبة المرجع اللي تنشأ تحتها رتب العائلات والكلانات\n"
-                     "🎮 **الألعاب** — رومات الألعاب وروم الفعاليات\n"
-                     "🎉 **الأحداث** — تفعيل أحداث المواسم (مثل الصقيع الأول) وأطقمها الخاصة في المتجر\n"
-                     "🛡️ **الحماية** — منع الروابط والدعوات والكلمات + تحويل السوشل\n"
-                     "👮 **الإدارة** — الرتب الإدارية، تخصيص كل أمر إداري، اختصارات نصية، وسجلات السيرفر\n"
-                     "👥 **أوامر الأعضاء** — تعطيل/تخصيص `/profile` و`/daily` و`/shop` وغيرها: رتب، قنوات، اختصارات نصية\n"
-                     "🧰 **عام** — قناة السجلات والرتبة التلقائية\n\n"
-                     "📌 *الإمبد والتذاكر وأزرار الرتب من أمر* `/panels`"),
-        color=discord.Color.blurple())
+# ═══════════════════════════ الصفحة الرئيسية ═══════════════════════════
+def _on(v) -> str:
+    return "🟢" if v else "⚫"
+
+
+async def _state(guild_id: int):
+    """كل الحالة من الكاش (ما تصحّي قاعدة البيانات)."""
+    st = await db.get_guild_settings(guild_id)
+    prot = await db.kv_get(guild_id, "protect", default={})
+    tv = await db.kv_get(guild_id, "tempvoice", default={})
+    com = await db.kv_get(guild_id, "community", default={})
+    return st, prot, tv, com
+
+
+def _link_policy(st, prot) -> str:
+    if prot.get("social_only"):
+        return "social"
+    return "none" if st["anti_links"] else "all"
+
+
+POLICY_AR = {"all": "كل الروابط مسموحة", "social": "السوشل فقط", "none": "الروابط ممنوعة"}
+
+
+async def main_embed(guild: discord.Guild) -> discord.Embed:
+    st, prot, tv, com = await _state(guild.id)
+    log = guild.get_channel(st["log_channel_id"] or 0)
+    emb = discord.Embed(title="⚙️ لوحة تحكم السيرفر", color=discord.Color.blurple(),
+                        description="اختر من الأزرار، أو من القائمة تحت للوصول المباشر.")
+    if not log:
+        emb.description += "\n\n⚠️ **ما حددت قناة السجلات** — ابدأ من «إعداد سريع»."
+    emb.add_field(name="🛡️ الحماية", inline=False,
+                  value=f"{_on(st['automod_enabled'])} الفلتر • {POLICY_AR[_link_policy(st, prot)]} • "
+                        f"{_on(st.get('anti_spam'))} السبام • {_on(prot.get('raid_enabled'))} الرايد")
+    emb.add_field(name="⚡ الأدوات", inline=False,
+                  value=f"{_on(tv.get('lobby'))} الرومات المؤقتة • {_on(com.get('rating'))} تقييم التذاكر • "
+                        f"السجلات: {log.mention if log else '—'}")
+    emb.set_footer(text="الإمبد والتذاكر وأزرار الرتب من أمر /panels")
+    return emb
+
+
+class HomeView(NavView):
+    def __init__(self):
+        super().__init__()
+        self.add_btn("إعداد سريع", show_quick, discord.ButtonStyle.success, row=0, emoji="🚀")
+        self.add_btn("الحماية", show_protect, discord.ButtonStyle.primary, row=0, emoji="🛡️")
+        for n, (key, (emoji, label, _)) in enumerate(CATEGORIES.items()):
+            self.add_btn(label, _category_opener(key), discord.ButtonStyle.primary, row=0 if n == 0 else 1, emoji=emoji)
+        jump = discord.ui.Select(placeholder="🔎 روح مباشرة لأي قسم...", row=2, options=[
+            discord.SelectOption(label=label, value=key, emoji=emoji, description=desc)
+            for key, (emoji, label, desc, _) in SECTIONS.items()])
+
+        async def go(i: discord.Interaction):
+            await open_section(i, jump.values[0])
+
+        jump.callback = go
+        self.add_item(jump)
 
 
 async def show_main(interaction: discord.Interaction):
-    await edit_reply(interaction, content=None, embed=main_embed(), view=MainDashboardView())
+    await show(interaction, await main_embed(interaction.guild), HomeView())
+
+
+# ═══════════════════════════ صفحات التصنيفات ═══════════════════════════
+def _category_opener(key: str):
+    async def opener(i: discord.Interaction):
+        await show_category(i, key)
+    return opener
+
+
+async def show_category(interaction: discord.Interaction, key: str):
+    emoji, label, sections = CATEGORIES[key]
+    emb = discord.Embed(title=f"{emoji} {label}", color=discord.Color.blurple(), description="\n".join(
+        f"{SECTIONS[s][0]} **{SECTIONS[s][1]}** — {SECTIONS[s][2]}" for s in sections))
+    view = NavView()
+    for s in sections:
+        async def go(i, s=s):
+            await open_section(i, s)
+        view.add_btn(SECTIONS[s][1], go, discord.ButtonStyle.primary, row=0, emoji=SECTIONS[s][0])
+    view.add_back(show_main, row=1, label="الرئيسية")
+    await show(interaction, emb, view)
+
+
+async def open_section(interaction: discord.Interaction, key: str):
+    opener = SECTIONS[key][3]
+    parent = next((c for c, v in CATEGORIES.items() if key in v[2]), None)
+    back = _category_opener(parent) if parent else show_main
+    if key in ("protect", "quick"):
+        await opener(interaction)
+    else:
+        await opener(interaction, back)
 
 
 class EditBadwordsModal(discord.ui.Modal, title="إدارة الكلمات الممنوعة"):
     bad_words = discord.ui.TextInput(label="الكلمات الممنوعة (افصل بفاصلة)", style=discord.TextStyle.paragraph, placeholder="كلمة1, كلمة2, رابط", required=False)
     async def on_submit(self, interaction: discord.Interaction):
         await db.update_guild_setting(interaction.guild_id, "automod_badwords", self.bad_words.value)
+        cfg = await db.kv_get(interaction.guild_id, "protect", default={})
+        cfg["seeded"] = True   # تعديل الإدارة نهائي، ما نرجّع الكلمات المحذوفة
+        await db.kv_set(interaction.guild_id, "protect", "", cfg)
         await reply(interaction, "✅ تم حفظ قائمة الكلمات الممنوعة!", ephemeral=True)
 
 
-# ───────────────── عام: السجلات + الرتبة التلقائية ─────────────────
-class _GenChannel(discord.ui.ChannelSelect):
-    def __init__(self):
-        super().__init__(placeholder="📜 اختر قناة السجلات (Logs)...", channel_types=[discord.ChannelType.text],
-                         min_values=1, max_values=1, row=0)
-
-    async def callback(self, interaction: discord.Interaction):
-        await db.update_guild_setting(interaction.guild_id, "log_channel_id", self.values[0].id)
-        await show_general(interaction)
-
-
-class _GenRole(discord.ui.RoleSelect):
-    def __init__(self):
-        super().__init__(placeholder="🎖️ اختر الرتبة التلقائية للأعضاء الجدد...", min_values=1, max_values=1, row=1)
-
-    async def callback(self, interaction: discord.Interaction):
-        await db.update_guild_setting(interaction.guild_id, "auto_role_id", self.values[0].id)
-        await show_general(interaction)
-
-
-async def show_general(interaction: discord.Interaction):
-    st = await db.get_guild_settings(interaction.guild_id)
-    lg = interaction.guild.get_channel(st['log_channel_id']) if st['log_channel_id'] else None
-    ar = interaction.guild.get_role(st['auto_role_id']) if st['auto_role_id'] else None
-    embed = discord.Embed(title="🧰 الإعدادات العامة", color=discord.Color.green(),
-                          description="قناة الترحيب والمغادرة من قسم **الترحيب**.")
-    embed.add_field(name="📜 قناة السجلات", value=lg.mention if lg else "غير محددة", inline=True)
-    embed.add_field(name="🎖️ الرتبة التلقائية", value=ar.mention if ar else "غير محددة", inline=True)
-
+# ═══════════════════════════ الإعداد السريع ═══════════════════════════
+async def show_quick(interaction: discord.Interaction):
+    guild = interaction.guild
+    st, _, _, com = await _state(guild.id)
+    log = guild.get_channel(st["log_channel_id"] or 0)
+    role = guild.get_role(st["auto_role_id"] or 0)
+    sug = guild.get_channel(com.get("suggest_channel", 0))
+    emb = discord.Embed(title="🚀 الإعداد السريع", color=discord.Color.green(), description=(
+        f"**📜 قناة السجلات:** {log.mention if log else 'غير محددة'}\n"
+        f"**🎖️ رتبة الأعضاء الجدد:** {role.mention if role else 'غير محددة'}\n"
+        f"**💡 روم الاقتراحات:** {sug.mention if sug else 'نفس روم الأمر'}\n\n"
+        "قناة الترحيب من قسم **الترحيب**."))
     view = NavView()
-    view.add_item(_GenChannel())
-    view.add_item(_GenRole())
+    logs = discord.ui.ChannelSelect(placeholder="📜 قناة السجلات", channel_types=[discord.ChannelType.text], row=0)
+    roles = discord.ui.RoleSelect(placeholder="🎖️ رتبة الأعضاء الجدد", row=1)
+    sugg = discord.ui.ChannelSelect(placeholder="💡 روم الاقتراحات", channel_types=[discord.ChannelType.text], row=2)
+
+    async def set_log(i):
+        await db.update_guild_setting(i.guild_id, "log_channel_id", logs.values[0].id)
+        await show_quick(i)
+
+    async def set_role(i):
+        r = roles.values[0]
+        if r.is_default() or r.managed or r >= i.guild.me.top_role:
+            return await reply(i, "❌ اختر رتبة عادية تحت رتبة البوت.", ephemeral=True)
+        await db.update_guild_setting(i.guild_id, "auto_role_id", r.id)
+        await show_quick(i)
+
+    async def set_sug(i):
+        cfg = await db.kv_get(i.guild_id, "community", default={})
+        cfg["suggest_channel"] = sugg.values[0].id
+        await db.kv_set(i.guild_id, "community", "", cfg)
+        await show_quick(i)
+
+    logs.callback, roles.callback, sugg.callback = set_log, set_role, set_sug
+    for item in (logs, roles, sugg):
+        view.add_item(item)
 
     async def clear_role(i):
         await db.update_guild_setting(i.guild_id, "auto_role_id", 0)
-        await show_general(i)
-    view.add_btn("إلغاء الرتبة التلقائية", clear_role, discord.ButtonStyle.danger, row=2, emoji="🧹")
-    view.add_back(show_main, row=2, label="رجوع للوحة")
-    await show(interaction, embed, view)
+        await show_quick(i)
 
-def build_automod_embed(st: dict):
-    embed = discord.Embed(title="🛡️ إعدادات الحماية والتعديل الآلي", color=discord.Color.red())
-    embed.add_field(name="الحماية العامة", value="✅ مفعلة" if st['automod_enabled'] else "❌ معطلة", inline=True)
-    embed.add_field(name="منع الروابط", value="✅ مفعل" if st['anti_links'] else "❌ معطل", inline=True)
-    embed.add_field(name="منع الدعوات", value="✅ مفعل" if st['anti_invites'] else "❌ معطل", inline=True)
-    embed.add_field(name="تحويل روابط السوشل لفيديو", value="❌ معطل" if st.get('link_embed_enabled') == 0 else "✅ مفعل", inline=True)
-    embed.add_field(name="الكلمات الممنوعة", value=st['automod_badwords'] if st['automod_badwords'] else "لا توجد كلمات ممنوعة", inline=False)
-    return embed
+    view.add_back(show_main, row=3, label="الرئيسية")
+    view.add_btn("إلغاء رتبة الجدد", clear_role, discord.ButtonStyle.danger, row=3, emoji="🧹")
+    await show(interaction, emb, view)
+
+
+# ═══════════════════════════ الحماية (صفحة وحدة) ═══════════════════════════
+async def show_protect(interaction: discord.Interaction):
+    st, prot, _, _ = await _state(interaction.guild_id)
+    video = st.get("link_embed_enabled") != 0
+    features = {   # المفتاح: (الاسم، مفعل؟)
+        "automod_enabled": ("فلتر الرسائل (الكلمات والروابط)", bool(st["automod_enabled"])),
+        "anti_invites": ("منع دعوات السيرفرات", bool(st["anti_invites"])),
+        "anti_spam": ("حماية السبام", bool(st.get("anti_spam"))),
+        "raid_enabled": ("حماية الرايد", bool(prot.get("raid_enabled"))),
+        "punish_enabled": ("العقوبات التلقائية", bool(prot.get("punish_enabled"))),
+        "link_embed_enabled": ("تحويل روابط السوشل لفيديو", video),
+    }
+    policy = _link_policy(st, prot)
+    emb = discord.Embed(title="🛡️ الحماية", color=discord.Color.red(), description=(
+        "\n".join(f"{_on(v)} {name}" for name, v in features.values())
+        + f"\n🔗 **الروابط:** {POLICY_AR[policy]}"))
+    if not st["automod_enabled"]:
+        emb.description += "\n\n⚠️ فلتر الرسائل مطفي، فالكلمات والروابط والدعوات ما تنفحص."
+    view = NavView()
+    toggles = discord.ui.Select(
+        placeholder="علّم على اللي تبيه يشتغل", min_values=0, max_values=len(features), row=0,
+        options=[discord.SelectOption(label=name, value=k, default=v) for k, (name, v) in features.items()])
+    links = discord.ui.Select(placeholder="سياسة الروابط", row=1, options=[
+        discord.SelectOption(label=v, value=k, default=k == policy, emoji="🔗") for k, v in POLICY_AR.items()])
+
+    async def save_toggles(i):
+        if not i.response.is_done():
+            await i.response.defer()
+        chosen = set(toggles.values)
+        cfg = await db.kv_get(i.guild_id, "protect", default={})
+        for key, (_, was) in features.items():
+            now = key in chosen
+            if now == was:
+                continue
+            if key in ("raid_enabled", "punish_enabled"):
+                cfg[key] = now
+                await db.kv_set(i.guild_id, "protect", "", cfg)
+            else:
+                await db.update_guild_setting(i.guild_id, key, int(now))
+        await show_protect(i)
+
+    async def save_links(i):
+        if not i.response.is_done():
+            await i.response.defer()
+        value = links.values[0]
+        cfg = await db.kv_get(i.guild_id, "protect", default={})
+        cfg["social_only"] = value == "social"
+        await db.kv_set(i.guild_id, "protect", "", cfg)
+        await db.update_guild_setting(i.guild_id, "anti_links", int(value == "none"))
+        await show_protect(i)
+
+    toggles.callback, links.callback = save_toggles, save_links
+    view.add_item(toggles)
+    view.add_item(links)
+
+    async def words(i):
+        s = await db.get_guild_settings(i.guild_id)
+        cfg = await db.kv_get(i.guild_id, "protect", default={})
+        current = s["automod_badwords"]
+        if not cfg.get("seeded"):
+            current = ", ".join(dict.fromkeys([w.strip() for w in current.split(",") if w.strip()] + DEFAULT_BADWORDS))
+        modal = EditBadwordsModal()
+        modal.bad_words.default = current[:4000]
+        await i.response.send_modal(modal)
+
+    async def details(i):
+        await open_protection(i, show_protect)
+
+    async def alerts(i):
+        await open_messages(i, show_protect)
+
+    view.add_btn("الكلمات الممنوعة", words, row=2, emoji="🤬")
+    view.add_btn("السبام والرايد والعقوبات", details, row=2, emoji="🚨")
+    view.add_btn("إعدادات الفيديو", refresh_link_panel, row=2, emoji="🎬")
+    view.add_btn("رسائل التنبيه", alerts, row=2, emoji="💬")
+    view.add_back(show_main, row=3, label="الرئيسية")
+    await show(interaction, emb, view)
 
 
 # ───────────────── لوحة تحويل روابط السوشل ميديا لفيديو ─────────────────
@@ -322,128 +475,52 @@ class LinkEmbedView(_LinkBaseView):
 
     @discord.ui.button(label="الرجوع", style=discord.ButtonStyle.secondary, row=3)
     async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
-        st = await db.get_guild_settings(interaction.guild_id)
-        await edit_reply(interaction, embed=build_automod_embed(st), view=AutoModSettingsView())
+        await show_protect(interaction)
 
 
-class AutoModSettingsView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=900)
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not interaction.user.guild_permissions.administrator:
-            await reply(interaction, "❌ هذه اللوحة للإداريين فقط!", ephemeral=True)
-            return False
-        db.mark_actor(interaction.guild_id, interaction.user.id)   # لسجل التعديلات
-        return True
-
-    async def _flip(self, interaction: discord.Interaction, key: str):
-        st = await db.get_guild_settings(interaction.guild_id)
-        await db.update_guild_setting(interaction.guild_id, key, 0 if st.get(key) else 1)
-        st = await db.get_guild_settings(interaction.guild_id)
-        await edit_reply(interaction, content=None, embed=build_automod_embed(st), view=AutoModSettingsView())
-
-    @discord.ui.button(label="تبديل الحماية العامة", style=discord.ButtonStyle.danger, row=0)
-    async def toggle_automod(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._flip(interaction, "automod_enabled")
-
-    @discord.ui.button(label="منع الروابط", style=discord.ButtonStyle.primary, row=0)
-    async def toggle_links(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._flip(interaction, "anti_links")
-
-    @discord.ui.button(label="منع دعوات الديسكورد", style=discord.ButtonStyle.primary, row=0)
-    async def toggle_invites(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await self._flip(interaction, "anti_invites")
-
-    @discord.ui.button(label="🎬 تحويل روابط السوشل", style=discord.ButtonStyle.success, row=1)
-    async def open_link_panel(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await refresh_link_panel(interaction)
-
-    @discord.ui.button(label="الكلمات الممنوعة", style=discord.ButtonStyle.secondary, row=1)
-    async def edit_words(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await interaction.response.send_modal(EditBadwordsModal())
-
-    @discord.ui.button(label="رسائل التنبيه", style=discord.ButtonStyle.secondary, row=1, emoji="💬")
-    async def edit_alerts(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await open_messages(interaction, show_main)
-
-    @discord.ui.button(label="رجوع للوحة", style=discord.ButtonStyle.secondary, row=2, emoji="⬅️")
-    async def back(self, interaction: discord.Interaction, button: discord.ui.Button):
-        await show_main(interaction)
-
-
-SECTIONS = [
-    ("👋 الترحيب والمغادرة", "رسائل حسب الرتبة، نادرة، مناسبات", "👋", "welcome"),
-    ("⭐ اللفل والخبرة", "معدلات، تنبيهات، رتب التفاعل، شكل /rank", "⭐", "levels"),
-    ("⚡ الاختصارات", "ردود تلقائية: إضافة وتعديل وحذف", "⚡", "shortcuts"),
-    ("💬 الرسائل التلقائية", "تنبيهات الحماية والتحذيرات والعقوبات", "💬", "messages"),
-    ("🛒 المتجر", "رتبة إنشاء رتب العائلات والكلانات والرتب الخاصة", "🛒", "shop"),
-    ("🎨 التزيين", "ألقاب المتجر (الإطارات والخلفيات جاهزة) وأسعارها", "🎨", "decor"),
-    ("🎮 الألعاب", "رومات الألعاب وروم الفعاليات", "🎮", "games"),
-    ("🎉 الأحداث", "تفعيل أحداث المواسم وأطقمها الخاصة (الصقيع الأول...)", "🎉", "events"),
-    ("🛡️ الحماية والتعديل الآلي", "الروابط والدعوات والكلمات وتحويل السوشل", "🛡️", "automod"),
-    ("👮 الإدارة", "الرتب الإدارية، تخصيص الأوامر، اختصارات نصية، سجلات السيرفر", "👮", "admin"),
-    ("👥 أوامر الأعضاء", "تخصيص الأوامر العامة: رتب، قنوات، اختصارات نصية", "👥", "members"),
-    ("🧰 عام", "قناة السجلات والرتبة التلقائية", "🧰", "general"),
-]
-
-
-class DashboardSelectMenu(discord.ui.Select):
-    def __init__(self):
-        options = [discord.SelectOption(label=l, description=d, emoji=e, value=v) for l, d, e, v in SECTIONS]
-        super().__init__(placeholder="اختر القسم المراد التحكم به...", min_values=1, max_values=1, options=options)
-
-    async def callback(self, interaction: discord.Interaction):
-        sel = self.values[0]
-        if sel == "welcome":
-            await open_welcome(interaction, show_main)
-        elif sel == "levels":
-            await open_levels(interaction, show_main)
-        elif sel == "shortcuts":
-            await open_shortcuts(interaction, show_main)
-        elif sel == "messages":
-            await open_messages(interaction, show_main)
-        elif sel == "shop":
-            await open_shop(interaction, show_main)
-        elif sel == "decor":
-            await open_decor(interaction, show_main)
-        elif sel == "games":
-            await open_games(interaction, show_main)
-        elif sel == "events":
-            await open_events(interaction, show_main)
-        elif sel == "automod":
-            st = await db.get_guild_settings(interaction.guild_id)
-            await edit_reply(interaction, content=None, embed=build_automod_embed(st), view=AutoModSettingsView())
-        elif sel == "admin":
-            await open_admin(interaction, show_main)
-        elif sel == "members":
-            await open_member(interaction, show_main)
-        elif sel == "general":
-            await show_general(interaction)
-
-
-class MainDashboardView(discord.ui.View):
-    def __init__(self):
-        super().__init__(timeout=900)
-        self.add_item(DashboardSelectMenu())
-
-    async def interaction_check(self, interaction: discord.Interaction) -> bool:
-        if not interaction.user.guild_permissions.administrator:
-            await reply(interaction, "❌ هذه اللوحة للإداريين فقط!", ephemeral=True)
-            return False
-        db.mark_actor(interaction.guild_id, interaction.user.id)   # لسجل التعديلات
-        return True
+# ═══════════════════════════ خريطة الأقسام ═══════════════════════════
+# المفتاح: (إيموجي، الاسم، الوصف، دالة الفتح)
+SECTIONS = {
+    "quick": ("🚀", "إعداد سريع", "السجلات ورتبة الجدد والاقتراحات", show_quick),
+    "protect": ("🛡️", "الحماية", "الفلتر والروابط والسبام والرايد", show_protect),
+    "welcome": ("👋", "الترحيب", "رسائل الدخول والمغادرة والمناسبات", open_welcome),
+    "levels": ("⭐", "اللفل", "الخبرة والتنبيهات ورتب التفاعل", open_levels),
+    "shortcuts": ("⚡", "الردود التلقائية", "إضافة وتعديل وحذف", open_shortcuts),
+    "messages": ("💬", "رسائل البوت", "تنبيهات الحماية والعقوبات", open_messages),
+    "games": ("🎮", "الألعاب", "رومات الألعاب والفعاليات", open_games),
+    "events": ("🎉", "الأحداث", "أحداث المواسم وأطقمها", open_events),
+    "shop": ("🛒", "المتجر", "رتبة مرجع العائلات والكلانات", open_shop),
+    "decor": ("🎨", "التزيين", "ألقاب المتجر وأسعارها", open_decor),
+    "tempvoice": ("🔊", "الرومات المؤقتة", "روم صوتي خاص تلقائياً", open_tempvoice),
+    "community": ("🎫", "الاقتراحات والتذاكر", "التقييم والإغلاق التلقائي", open_community),
+    "admin": ("👮", "أوامر الإدارة", "الرتب والصلاحيات والسجلات", open_admin),
+    "members": ("👥", "أوامر الأعضاء", "التعطيل والقنوات والاختصارات", open_member),
+}
+CATEGORIES = {
+    "community_": ("👋", "الأعضاء والتفاعل", ("welcome", "levels", "shortcuts", "messages")),
+    "fun": ("🎮", "الترفيه والاقتصاد", ("games", "events", "shop", "decor")),
+    "tools": ("🧰", "الأدوات", ("tempvoice", "community")),
+    "staff": ("👮", "الإدارة والأوامر", ("admin", "members")),
+}
 
 
 class Dashboard(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="dashboard", description="فتح لوحة تحكم السيرفر الشاملة")
+    @app_commands.command(name="dashboard", description="فتح لوحة تحكم السيرفر")
+    @app_commands.describe(section="اختياري: افتح قسم معين مباشرة")
+    @app_commands.choices(section=[app_commands.Choice(name=v[1], value=k) for k, v in SECTIONS.items()])
     @app_commands.guild_only()
     @app_commands.checks.has_permissions(administrator=True)
-    async def dashboard(self, interaction: discord.Interaction):
-        await reply(interaction, embed=main_embed(), view=MainDashboardView(), ephemeral=True)
+    async def dashboard(self, interaction: discord.Interaction, section: str = None):
+        db.mark_actor(interaction.guild_id, interaction.user.id)
+        if not section:
+            await reply(interaction, embed=await main_embed(interaction.guild), view=HomeView(), ephemeral=True)
+            return
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
+        await open_section(interaction, section)
 
 
 async def setup(bot):

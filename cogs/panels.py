@@ -411,6 +411,7 @@ async def create_ticket_channel(interaction: discord.Interaction, panel: dict, r
         return await interaction.followup.send(f"❌ تعذر إنشاء القناة: {e}", ephemeral=True)
 
     await db.create_ticket(channel.id, guild.id, panel["id"], user.id, number)
+    interaction.client.dispatch("zeno_ticket_open", channel)
 
     color = parse_color(cfg.get("welcome_color", "")) or 0x57F287
     emb = discord.Embed(
@@ -496,6 +497,7 @@ async def close_ticket_channel(interaction: discord.Interaction):
             pass
         return
     await db.close_ticket(channel.id)
+    interaction.client.dispatch("zeno_ticket_closed", guild, ticket, channel.name, cfg, st)
 
 
 # ─────────────────────────── واجهة الإدارة: أساسيات ───────────────────────────

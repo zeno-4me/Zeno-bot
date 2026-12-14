@@ -4,6 +4,11 @@ from discord.ext import commands
 from typing import Optional
 from datetime import timedelta
 from database import db, reply
+from zutils import parse_duration, format_duration, DURATION_HELP
+try:
+    from cogs.protection import apply_mute, clear_mute, punish_for_warnings
+except ImportError:
+    from protection import apply_mute, clear_mute, punish_for_warnings
 
 def hierarchy_error(interaction: discord.Interaction, member: discord.Member):
     """يرجع رسالة خطأ إذا ما يحق للمنفّذ تطبيق الإجراء على العضو، وإلا None."""
@@ -150,7 +155,8 @@ class Moderation(commands.Cog):
             await reply(interaction, "❌ لا أملك صلاحيات كافية لطرد هذا العضو.", ephemeral=True)
 
     @app_commands.command(name="timeout", description="كتم عضو لمنعه من الكتابة والتفاعل لفترة محددة")
-    async def timeout(self, interaction: discord.Interaction, member: discord.Member, minutes: int, reason: Optional[str] = "لا يوجد سبب"):
+    @app_commands.describe(duration="المدة: 30s أو 10m أو 5h أو 2d أو 1w أو 3mo أو 1y")
+    async def timeout(self, interaction: discord.Interaction, member: discord.Member, duration: str, reason: Optional[str] = "لا يوجد سبب"):
         if member.id == interaction.user.id:
             await reply(interaction, "❌ لا يمكنك كتم نفسك!", ephemeral=True)
             return
@@ -158,15 +164,19 @@ class Moderation(commands.Cog):
         if err:
             await reply(interaction, err, ephemeral=True)
             return
+        seconds = parse_duration(duration)
+        if not seconds:
+            await reply(interaction, f"❌ المدة غير مفهومة. {DURATION_HELP}", ephemeral=True)
+            return
         try:
-            duration = timedelta(minutes=minutes)
-            await member.timeout(duration, reason=reason)
-            await send_dm(interaction.guild_id, member, "timeout_dm", moderator=interaction.user.mention,
-                          reason=reason, minutes=minutes)
-            await public_reply(interaction, "timeout_public", user=member.mention, name=member.display_name,
-                               reason=reason, minutes=minutes)
+            await apply_mute(member, seconds, reason)
         except discord.Forbidden:
             await reply(interaction, "❌ لا أملك صلاحيات كافية لكتم هذا العضو.", ephemeral=True)
+            return
+        # رسائل الإدارة المخصصة تستخدم {minutes}، ونضيف {duration} بصيغة مقروءة
+        extra = dict(reason=reason, minutes=seconds // 60 or 1, duration=format_duration(seconds))
+        await send_dm(interaction.guild_id, member, "timeout_dm", moderator=interaction.user.mention, **extra)
+        await public_reply(interaction, "timeout_public", user=member.mention, name=member.display_name, **extra)
 
     @app_commands.command(name="unmute", description="فك الكتم عن عضو")
     async def unmute(self, interaction: discord.Interaction, member: discord.Member):
@@ -176,12 +186,13 @@ class Moderation(commands.Cog):
             return
         try:
             await member.timeout(None)
+            await clear_mute(member.guild.id, member.id)
             await public_reply(interaction, "unmute_public", user=member.mention, name=member.display_name)
         except discord.Forbidden:
             await reply(interaction, "❌ لا أملك صلاحيات كافية لفك الكتم عن هذا العضو.", ephemeral=True)
 
     @app_commands.command(name="clear", description="مسح عدد محدد من الرسائل في الروم الحالي")
-    async def clear(self, interaction: discord.Interaction, amount: int, member: Optional[discord.Member] = None):
+    async def clear(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, 1000], member: Optional[discord.Member] = None):
         await interaction.response.defer(ephemeral=True)
         try:
             if member:
@@ -226,12 +237,24 @@ class Moderation(commands.Cog):
         if member.bot:
             await reply(interaction, "❌ لا يمكنك تحذير البوتات!", ephemeral=True)
             return
+        err = hierarchy_error(interaction, member)
+        if err:
+            await reply(interaction, err, ephemeral=True)
+            return
         await db.add_warning(interaction.guild_id, member.id, interaction.user.id, reason)
         count = len(await db.get_warnings(interaction.guild_id, member.id))
         await send_dm(interaction.guild_id, member, "warn_dm", moderator=interaction.user.mention,
                       reason=reason, count=count)
         await public_reply(interaction, "warn_public", user=member.mention, name=member.display_name,
                            reason=reason, count=count)
+        note = await punish_for_warnings(member, count)
+        if note:
+            await interaction.channel.send(note, allowed_mentions=discord.AllowedMentions.none())
+
+    @app_commands.command(name="unwarn", description="حذف تحذير واحد برقمه (الرقم يظهر في /warnings)")
+    async def unwarn(self, interaction: discord.Interaction, warning_id: int):
+        ok = await db.delete_warning(interaction.guild_id, warning_id)
+        await reply(interaction, f"✅ تم حذف التحذير #{warning_id}" if ok else "❌ ما لقيت تحذير بهذا الرقم.", ephemeral=True)
 
     @app_commands.command(name="warnings", description="عرض سجل تحذيرات عضو")
     async def warnings(self, interaction: discord.Interaction, member: discord.Member):

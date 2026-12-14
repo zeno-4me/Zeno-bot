@@ -5,6 +5,7 @@ import discord
 from discord.ext import commands
 
 from database import db, build_message, fmt_vars
+from zutils import DEFAULT_BADWORDS, find_badword, has_non_social_link
 
 NO_PINGS = discord.AllowedMentions.none()
 
@@ -53,6 +54,40 @@ class Events(commands.Cog):
             except discord.HTTPException:
                 pass
         return True
+
+    async def _automod(self, message: discord.Message) -> bool:
+        """يرجع True لو الرسالة انحذفت."""
+        settings = await db.get_guild_settings(message.guild.id)
+        if not settings['automod_enabled'] or message.author.guild_permissions.manage_messages:
+            return False
+        gid = message.guild.id
+        words = [w.strip() for w in settings['automod_badwords'].replace("،", ",").replace("\n", ",").split(',') if w.strip()]
+        cfg = await db.kv_get(gid, "protect", default={})
+        if not cfg.get("seeded"):   # أول مرة: ندمج القائمة الافتراضية مع قائمة الإدارة (تقدر تعدلها بعدين)
+            words = list(dict.fromkeys(words + DEFAULT_BADWORDS))
+            await db.update_guild_setting(gid, "automod_badwords", ", ".join(words), silent=True)
+            cfg["seeded"] = True
+            await db.kv_set(gid, "protect", "", cfg)
+        content = message.content or ""
+        lower = content.lower()
+        if find_badword(content, words):
+            return await self._automod_hit(message, settings, "automod_badword", "كلمة محظورة")
+        if settings['anti_invites'] and ("discord.gg/" in lower or "discord.com/invite/" in lower):
+            return await self._automod_hit(message, settings, "automod_invite", "دعوة سيرفر")
+        if cfg.get("social_only"):
+            if has_non_social_link(content):
+                return await self._automod_hit(message, settings, "automod_link", "رابط خارجي")
+        elif settings['anti_links'] and ("http://" in lower or "https://" in lower):
+            return await self._automod_hit(message, settings, "automod_link", "رابط ممنوع")
+        return False
+
+    @commands.Cog.listener()
+    async def on_raw_message_edit(self, payload: discord.RawMessageUpdateEvent):
+        if "content" not in payload.data:
+            return
+        message = getattr(payload, "message", None)
+        if message and message.guild and not message.author.bot and isinstance(message.author, discord.Member):
+            await self._automod(message)
 
     async def _run_shortcuts(self, message: discord.Message):
         g_id = message.guild.id
@@ -110,21 +145,10 @@ class Events(commands.Cog):
             return
 
         g_id, u_id = message.guild.id, message.author.id
-        settings = await db.get_guild_settings(g_id)
 
         # 1. الحماية (Automod)
-        if settings['automod_enabled'] and not message.author.guild_permissions.manage_messages:
-            content_lower = message.content.lower()
-            badwords = [w.strip().lower() for w in settings['automod_badwords'].split(',') if w.strip()]
-            if any(word in content_lower for word in badwords):
-                if await self._automod_hit(message, settings, "automod_badword", "كلمة محظورة"):
-                    return
-            if settings['anti_links'] and ("http://" in content_lower or "https://" in content_lower):
-                if await self._automod_hit(message, settings, "automod_link", "رابط ممنوع"):
-                    return
-            if settings['anti_invites'] and ("discord.gg/" in content_lower or "discord.com/invite/" in content_lower):
-                if await self._automod_hit(message, settings, "automod_invite", "دعوة سيرفر"):
-                    return
+        if await self._automod(message):
+            return
 
         # 2. الاختصارات (ردود تلقائية / اختصارات)
         if message.content:
