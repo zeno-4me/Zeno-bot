@@ -1,6 +1,6 @@
 """
 واجهة إعدادات نظام اللفل داخل /dashboard
-(تفعيل • معدلات • تنبيهات • رتب التفاعل • استثناءات • مضاعفات • شكل /rank)
+(تفعيل • معدلات • تنبيهات • رتب التفاعل • استثناءات • مضاعفات • شكل البروفايل)
 """
 import discord
 
@@ -127,7 +127,7 @@ class LevelsHomeView(NavView):
         self.add_btn("رتب التفاعل", rewards, discord.ButtonStyle.primary, row=2, emoji="🎖️")
         self.add_btn("الاستثناءات", ignore, discord.ButtonStyle.secondary, row=2, emoji="🚫")
         self.add_btn("المضاعفات", mults, discord.ButtonStyle.secondary, row=2, emoji="✖️")
-        self.add_btn("شكل /rank", rank_style, discord.ButtonStyle.secondary, row=3, emoji="🎨")
+        self.add_btn("شكل البروفايل", rank_style, discord.ButtonStyle.secondary, row=3, emoji="🎨")
         self.add_back(back, row=3, label="رجوع للوحة")
 
 
@@ -425,11 +425,11 @@ class MultsView(NavView):
         self.add_back(home, row=2)
 
 
-# ═══════════════════════════ شكل /rank ═══════════════════════════
+# ═══════════════════════════ شكل البروفايل ═══════════════════════════
 async def show_rank_style(interaction: discord.Interaction, back):
     cfg = await db.get_level_cfg(interaction.guild_id)
-    emb = discord.Embed(title="🎨 شكل أمر /rank", color=parse_hex(cfg["rank_color"]) or 0xF1C40F,
-                        description="غيّر لون وشكل شريط التقدم اللي يظهر للأعضاء في `/rank` و `/profile`.")
+    emb = discord.Embed(title="🎨 شكل البروفايل", color=parse_hex(cfg["rank_color"]) or 0xF1C40F,
+                        description="غيّر لون وشكل شريط التقدم اللي يظهر للأعضاء في `/profile`.")
     emb.add_field(name="اللون", value=f"`{cfg['rank_color']}`", inline=True)
     emb.add_field(name="شكل الشريط", value=BAR_STYLES.get(cfg["bar"], BAR_STYLES["blocks"])[2], inline=True)
     view = NavView()
@@ -458,12 +458,12 @@ async def show_rank_style(interaction: discord.Interaction, back):
 
     async def home(i): await show_levels_home(i, back)
     view.add_btn("تغيير اللون", color, discord.ButtonStyle.primary, row=1, emoji="🎨")
-    view.add_btn("معاينة /rank", preview, discord.ButtonStyle.success, row=1, emoji="👁️")
+    view.add_btn("معاينة الشكل", preview, discord.ButtonStyle.success, row=1, emoji="👁️")
     view.add_back(home, row=1)
     await show(interaction, emb, view)
 
 
-class RankColorModal(ModalBase, title="لون /rank"):
+class RankColorModal(ModalBase, title="لون البروفايل"):
     def __init__(self, cur, back):
         super().__init__()
         self.back = back

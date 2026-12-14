@@ -1,6 +1,6 @@
 """
 بكجات الألقاب: تفتحها بنقاط اللعب (Z.points) وتطلع لك ألقاب ألعاب بندرات مختلفة.
-- /packs: لوحة فيها 3 بكجات (50 / 250 / 500 نقطة) وتقدر تفتح أي عدد دفعة وحدة.
+- /store ← البكجات: لوحة فيها 3 بكجات (50 / 250 / 500 نقطة) وتقدر تفتح أي عدد دفعة وحدة.
 - اللقب المكرر يتحول تلقائياً إلى كريدت حسب الندرة.
 - الألقاب تنحفظ في الحقيبة وتجهّزها من /inventory ← الألقاب.
 """
@@ -150,7 +150,7 @@ class PacksView(discord.ui.View):
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.user_id:
-            await reply(interaction, "❌ هذي اللوحة مو لك. اكتب /packs.", ephemeral=True)
+            await reply(interaction, "❌ هذي اللوحة مو لك. اكتب /store ← البكجات.", ephemeral=True)
             return False
         return True
 
@@ -179,10 +179,9 @@ class Packs(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="packs", description="بكجات الألقاب: افتحها بنقاط اللعب واحصل على ألقاب ألعاب نادرة")
-    @app_commands.guild_only()
-    async def packs(self, interaction: discord.Interaction):
-        await interaction.response.defer(ephemeral=True)
+    async def open_packs(self, interaction: discord.Interaction):
+        if not interaction.response.is_done():
+            await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             points = await db.get_game_points(interaction.guild_id, interaction.user.id)
             await interaction.followup.send(embed=main_embed(points), view=PacksView(interaction.user.id), ephemeral=True)

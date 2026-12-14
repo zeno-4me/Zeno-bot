@@ -17,8 +17,12 @@ except ImportError:
 MAX_CREDITS = 1_000_000_000_000
 
 
+PROFILE_COOLDOWN = 60
+
+
 class Economy(commands.Cog):
     def __init__(self, bot):
+        self._profile_used = {}
         self.bot = bot
 
     @app_commands.command(name="credits", description="عرض رصيدك أو تحويل كريدت لعضو آخر")
@@ -71,6 +75,11 @@ class Economy(commands.Cog):
     @app_commands.command(name="profile", description="بطاقة بروفايلك (صورة): الرصيد، اللقب، السمعة، اللفل والمركز + المتجر والتزيين")
     @app_commands.guild_only()
     async def profile(self, interaction: discord.Interaction, member: Optional[discord.Member] = None):
+        key, now = (interaction.guild_id, interaction.user.id), time.time()
+        left = PROFILE_COOLDOWN - (now - self._profile_used.get(key, 0))
+        if left > 0:
+            return await reply(interaction, f"⏳ انتظر الكولداون يخلص (باقي {int(left) + 1} ثانية).", ephemeral=True)
+        self._profile_used[key] = now
         target = member or interaction.user
         if not interaction.response.is_done():
             await interaction.response.defer()

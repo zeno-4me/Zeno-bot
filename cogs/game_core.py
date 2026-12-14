@@ -35,6 +35,8 @@ class Session:
         self.released = False
         self.settled = False                      # انصرفت الجوائز/الاسترجاع؟
         self.thread: Optional[discord.Thread] = None   # ثريد اللعبة (ألعاب الثريد)
+        self.task = None                          # مهمة تشغيل اللعبة (للإيقاف)
+        self.views: list = []                     # واجهات اللعبة (للإيقاف)
         self.muted: set = set()                   # لاعبين انطردوا/ماتوا: ممنوع يتكلمون بالثريد
 
 
@@ -206,6 +208,31 @@ async def restore_thread_talk(guild: discord.Guild, thread_id: int):
     await db.kv_del(guild.id, "threadperm", thread_id)
 
 
+async def stop_channel(channel_id: int) -> int:
+    """يوقف كل ألعاب الروم (أو ثريدها)، يرجع الرسوم، ويرجع عدد الألعاب."""
+    hits = [s for s in list(_sessions.values())
+            if s.channel_id == channel_id or (s.thread and s.thread.id == channel_id)]
+    for s in hits:
+        await refund_entries(s)
+        s.settled = True
+        for view in s.views:
+            view.stop()
+            view.started = True
+            message = getattr(view, "message", None)
+            if message:
+                try:
+                    await message.edit(view=None)
+                except discord.HTTPException:
+                    pass
+        if s.task and not s.task.done():
+            s.task.cancel()      # _run_safely يفك القفل ويقفل الثريد
+        else:
+            release(s)
+            if s.thread:
+                await close_thread(s, 0)
+    return len(hits)
+
+
 def thread_may_speak(thread_id: int, user_id: int) -> Optional[bool]:
     """None = مو ثريد لعبة، True = مسموح، False = ممنوع."""
     s = _threads.get(thread_id)
@@ -357,6 +384,7 @@ async def award_points(session: Session, user_id: int, won: bool, fast: bool = F
 
 # ═══════════════════════════ اللوبي ═══════════════════════════
 async def _run_safely(runner, session: Session, channel, parent=None):
+    session.task = asyncio.current_task()
     try:
         res = await runner(session, channel)
         if parent is not None and isinstance(res, str) and res:
@@ -383,6 +411,7 @@ class LobbyView(discord.ui.View):
                  wait: int = 45):
         super().__init__(timeout=wait)
         self.session, self.spec, self.runner, self.wait = session, spec, runner, wait
+        session.views.append(self)
         self.message: Optional[discord.Message] = None
         self.started = False
         self.min_players = spec["min"]

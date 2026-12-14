@@ -98,7 +98,7 @@ async def do_purchase(interaction: discord.Interaction, kind: str) -> str:
         if group["kind"] == "clan":
             return "❌ عائلتك مترقية لكلان بالفعل."
         if await db.has_deputy_post(gid, uid):
-            return "❌ أنت نائب في عائلة/كلان، لازم تتخلى عن النيابة أول (`/resign`) عشان تقدر ترقّي عائلتك لكلان."
+            return "❌ أنت نائب في عائلة/كلان، لازم تتخلى عن النيابة أول (`/role`) عشان تقدر ترقّي عائلتك لكلان."
 
     # ── الخصم ──
     if not await db.spend_credits(gid, uid, price):
@@ -147,7 +147,7 @@ async def do_purchase(interaction: discord.Interaction, kind: str) -> str:
     db.note(gid, f"🛒 شراء {KIND_AR[kind]} (المتجر)", f"العضو <@{uid}> اشترى {role.mention} بـ {money(price)}", uid)
     extra = "\nعدّل اسمها بـ `/role` (أول تعديل مجاني)."
     if kind != "private":
-        extra += "\nادعُ أعضاء بـ `/invite`، وعيّن نوابك من `/role`، وترقّها لكلان من `/shop`."
+        extra += "\nادعُ أعضاء بـ `/role`، وعيّن نوابك من `/role`، وترقّها لكلان من `/store`."
     return f"{KIND_EMOJI[kind]} تم شراء **{KIND_AR[kind]}** {role.mention} بـ **{money(price)}**!{extra}"
 
 
@@ -266,15 +266,15 @@ HELP_TEXT = (
     f"أول تعديل مجاني، وكل تعديل بعده **{EDIT_COST:,}**. تغيير الاسم أو إضافة/تعديل اختصار يحسب تعديل. "
     "حذف الاختصار وإدارة النواب **مجانية** وما تحسب.\n\n"
     "**🎖️ النواب** *(عائلة/كلان فقط)*\n"
-    f"• حد أقصى **{MAX_DEPUTIES}** نواب، ولازم يكونون أعضاء أول (ادعهم بـ `/invite`)\n"
-    "• النائب يقدر يدعو أعضاء بـ `/invite`\n"
+    f"• حد أقصى **{MAX_DEPUTIES}** نواب، ولازم يكونون أعضاء أول (ادعهم بـ `/role`)\n"
+    "• النائب يقدر يدعو أعضاء بـ `/role`\n"
     "• إذا العائلة/الكلان انحظرت دعوات (سبام) ينحظر النواب معها\n"
-    "• النائب ما يقدر يرقّي عائلته لكلان إلا إذا تخلى عن النيابة بـ `/resign`\n"
+    "• النائب ما يقدر يرقّي عائلته لكلان إلا إذا تخلى عن النيابة بـ `/role`\n"
     "• لو طلعت من السيرفر، نوابك يكملون يدعون للعائلة\n\n"
     "**📨 الأعضاء**\n"
-    "الدعوة بـ `/invite`، والطرد بـ `/kick_member` (للمالك فقط)، والعضو يطلع بنفسه بـ `/leave`.\n\n"
+    "الدعوة بـ `/role`، والطرد بـ `/role` (للمالك فقط)، والعضو يطلع بنفسه بـ `/role`.\n\n"
     "**⚔️ الكلان**\n"
-    "ترقية للعائلة من `/shop` (لازم تشتري العائلة أول)."
+    "ترقية للعائلة من `/store` (لازم تشتري العائلة أول)."
 )
 
 
@@ -606,7 +606,7 @@ async def show_deputies(interaction: discord.Interaction, note: Optional[str] = 
     emb = discord.Embed(title="🎖️ إدارة النواب", color=discord.Color.gold(),
                         description=(note + "\n\n" if note else "") +
                         f"عيّن حتى **{MAX_DEPUTIES}** نواب يساعدونك في دعوة الأعضاء.\n"
-                        "• النائب لازم يكون **عضو** في عائلتك/كلانك (ادعه بـ `/invite` أول)\n"
+                        "• النائب لازم يكون **عضو** في عائلتك/كلانك (ادعه بـ `/role` أول)\n"
                         "• يقدر يدعو أعضاء، وإذا انحظرت الدعوات ينحظر معك\n"
                         "• ما يقدر يرقّي عائلته لكلان إلا إذا تخلى عن النيابة\n"
                         "• التعيين والإزالة **مجانية**")
@@ -626,7 +626,7 @@ async def show_deputies(interaction: discord.Interaction, note: Optional[str] = 
             return await reply(i, "❌ اختر عضو ثاني (مو بوت ولا نفسك).", ephemeral=True)
         ms = await db.get_membership(a["id"], m.id)
         if not ms:
-            return await reply(i, "❌ لازم يكون عضو في عائلتك/كلانك أول (ادعه بـ `/invite`).", ephemeral=True)
+            return await reply(i, "❌ لازم يكون عضو في عائلتك/كلانك أول (ادعه بـ `/role`).", ephemeral=True)
         if ms["deputy"]:
             return await reply(i, "❌ هو نائب بالفعل.", ephemeral=True)
         if len(await db.get_asset_deputies(a["id"])) >= MAX_DEPUTIES:
@@ -688,7 +688,7 @@ async def pick_group(interaction: discord.Interaction, rows, value: Optional[str
         await reply(interaction, "❌ اختيار غير صحيح، اختر من القائمة.", ephemeral=True)
         return None
     if len(rows) > 1:
-        await reply(interaction, "❌ أنت في أكثر من عائلة/كلان، حدد وحدة من خيار `group`.", ephemeral=True)
+        await reply(interaction, "❌ أنت في أكثر من عائلة/كلان، حدد وحدة من القائمة.", ephemeral=True)
         return None
     return rows[0]
 
@@ -702,46 +702,106 @@ class Shop(commands.Cog):
         self._pending = set()      # (asset_id, target_id) دعوات معلقة
         self._trig_cd = {}         # (guild, channel, trigger) -> آخر استخدام
 
-    # ───────────── /shop ─────────────
-    @app_commands.command(name="shop", description="متجر السيرفر: رتبة خاصة، عائلة، كلان")
-    @app_commands.guild_only()
-    async def shop(self, interaction: discord.Interaction):
+    # ───────────── متجر الرتب (من /store) ─────────────
+    async def open_shop(self, interaction: discord.Interaction):
         eco = await db.get_economy_data(interaction.guild_id, interaction.user.id)
         emb = discord.Embed(title="🛒 متجر السيرفر", color=discord.Color.gold(),
                             description=f"رصيدك: **{money(eco['credits'])}**\nاضغط على المنتج اللي تبيه 👇")
         emb.add_field(name=f"{KIND_EMOJI['private']} رتبة خاصة — {money(PRICES['private'])}",
                       value=f"رتبة باسمك لك وحدك مع **{SHORTCUT_LIMITS['private']}** اختصارات. (وحدة لكل شخص)", inline=False)
         emb.add_field(name=f"{KIND_EMOJI['family']} عائلة — {money(PRICES['family'])}",
-                      value=f"رتبة عائلة تدعو لها أعضاء بـ `/invite`، وتعيّن نائبين من `/role`، مع **{SHORTCUT_LIMITS['family']}** اختصارات. (وحدة لكل شخص)", inline=False)
+                      value=f"رتبة عائلة تدعو لها أعضاء بـ `/role`، وتعيّن نائبين من `/role`، مع **{SHORTCUT_LIMITS['family']}** اختصارات. (وحدة لكل شخص)", inline=False)
         emb.add_field(name=f"{KIND_EMOJI['clan']} كلان — {money(PRICES['clan'])}",
                       value=f"ترقية لعائلتك (لازم تشتري العائلة أول) وترتفع اختصاراتك إلى **{SHORTCUT_LIMITS['clan']}**.", inline=False)
         emb.set_footer(text=f"تعديل الرتبة بـ /role: أول مرة مجاناً، بعدها {EDIT_COST:,} كل تعديل")
         await reply(interaction, embed=emb, view=ShopView(), ephemeral=True)
 
-    # ───────────── /role (لوحة تحكم) ─────────────
-    @app_commands.command(name="role", description="لوحة تحكم رتبتك الخاصة / عائلتك / كلانك")
+    # ───────────── /role (قائمة الرتب والعوائل والكلانات) ─────────────
+    @app_commands.command(name="role", description="رتبتك الخاصة وعائلتك وكلانك: تحكم، دعوة، طرد، خروج")
     @app_commands.guild_only()
     async def role(self, interaction: discord.Interaction):
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
-        gid, uid = interaction.guild_id, interaction.user.id
-        priv = await db.get_asset(gid, uid, "private")
-        grp = await db.get_asset(gid, uid, "group")
-        if not priv and not grp:
-            return await reply(interaction, "❌ ما عندك رتبة خاصة ولا عائلة. اشتريها من `/shop`.", ephemeral=True)
-        await show_role_panel(interaction, "private" if priv else "group")
+        guild, uid = interaction.guild, interaction.user.id
+        priv = await db.get_asset(guild.id, uid, "private")
+        grp = await db.get_asset(guild.id, uid, "group")
+        invitable = await db.get_invite_groups(guild.id, uid)
+        member_of = await db.get_member_groups(guild.id, uid)
+        deputy_of = await db.get_member_groups(guild.id, uid, deputy_only=True)
+        if not (priv or grp or invitable or member_of or deputy_of):
+            return await reply(interaction, "❌ ما عندك رتبة خاصة ولا عائلة. اشتريها من `/store`.", ephemeral=True)
+
+        def names(rows):
+            return "، ".join(f"<@&{r['role_id']}>" for r in rows) or "—"
+
+        emb = discord.Embed(title="🎭 الرتب والعوائل والكلانات", color=discord.Color.blurple(), description=(
+            f"**رتبتك الخاصة:** {names([priv] if priv else [])}\n"
+            f"**عائلتك/كلانك:** {names([grp] if grp else [])}\n"
+            f"**عضو في:** {names(member_of)}\n"
+            f"**نائب في:** {names(deputy_of)}"))
+        view = discord.ui.View(timeout=300)
+
+        def button(label, emoji, callback, style=discord.ButtonStyle.secondary):
+            b = discord.ui.Button(label=label, emoji=emoji, style=style)
+            b.callback = callback
+            view.add_item(b)
+
+        if priv:
+            button("رتبتي الخاصة", "👑", lambda i: show_role_panel(i, "private"), discord.ButtonStyle.primary)
+        if grp:
+            button("إدارة عائلتي", "🏠", lambda i: show_role_panel(i, "group"), discord.ButtonStyle.primary)
+        if invitable:
+            button("دعوة عضو", "📨", lambda i: self.pick_then_member(i, invitable, self.do_invite),
+                   discord.ButtonStyle.success)
+        if grp:
+            button("طرد عضو", "👢", lambda i: self.pick_then_member(i, [grp], self.do_kick), discord.ButtonStyle.danger)
+        if member_of:
+            button("خروج", "🚪", lambda i: self.pick_group_menu(i, member_of, self.do_leave), discord.ButtonStyle.danger)
+        if deputy_of:
+            button("ترك النيابة", "🙋", lambda i: self.pick_group_menu(i, deputy_of, self.do_resign))
+        await reply(interaction, embed=emb, view=view, ephemeral=True)
+
+    async def pick_group_menu(self, interaction, rows, action):
+        """يختار العائلة/الكلان (لو أكثر من وحدة) ثم ينفذ."""
+        if len(rows) == 1:
+            return await action(interaction, str(rows[0]["id"]))
+        sel = discord.ui.Select(placeholder="اختر العائلة/الكلان", options=[
+            discord.SelectOption(label=getattr(interaction.guild.get_role(r["role_id"]), "name", str(r["id"]))[:100],
+                                 value=str(r["id"])) for r in rows[:25]])
+
+        async def chosen(i):
+            await action(i, sel.values[0])
+
+        sel.callback = chosen
+        view = discord.ui.View(timeout=180)
+        view.add_item(sel)
+        await reply(interaction, "اختر العائلة/الكلان:", view=view, ephemeral=True)
+
+    async def pick_then_member(self, interaction, rows, action):
+        async def with_group(i, group_id):
+            sel = discord.ui.UserSelect(placeholder="اختر العضو")
+
+            async def chosen(it):
+                member = it.guild.get_member(sel.values[0].id)
+                if not member:
+                    return await reply(it, "❌ العضو مو في السيرفر.", ephemeral=True)
+                await action(it, member, group_id)
+
+            sel.callback = chosen
+            view = discord.ui.View(timeout=180)
+            view.add_item(sel)
+            await reply(i, "اختر العضو:", view=view, ephemeral=True)
+
+        await self.pick_group_menu(interaction, rows, with_group)
 
     # ───────────── /invite ─────────────
-    @app_commands.command(name="invite", description="دعوة عضو إلى العائلة/الكلان (للمالك ونوابه) — يقبل أو يرفض")
-    @app_commands.guild_only()
-    @app_commands.describe(member="العضو اللي تبي تدعوه", group="العائلة/الكلان (إذا أنت مسؤول في أكثر من وحدة)")
-    async def invite(self, interaction: discord.Interaction, member: discord.Member, group: Optional[str] = None):
+    async def do_invite(self, interaction: discord.Interaction, member: discord.Member, group: Optional[str] = None):
         gid, uid = interaction.guild_id, interaction.user.id
         now = time.time()
 
         rows = await db.get_invite_groups(gid, uid)
         asset = await pick_group(interaction, rows, group,
-                                 "❌ ما عندك صلاحية دعوة: لازم تكون مالك عائلة/كلان أو نائب. اشترِ عائلة من `/shop`.")
+                                 "❌ ما عندك صلاحية دعوة: لازم تكون مالك عائلة/كلان أو نائب. اشترِ عائلة من `/store`.")
         if not asset:
             return
 
@@ -787,16 +847,9 @@ class Shop(commands.Cog):
         await view.wait()
         self._pending.discard((asset["id"], member.id))
 
-    @invite.autocomplete("group")
-    async def invite_group_ac(self, interaction: discord.Interaction, current: str):
-        rows = await db.get_invite_groups(interaction.guild_id, interaction.user.id)
-        return group_choices(interaction.guild, rows, current)
 
     # ───────────── /leave و /resign و /kick_member ─────────────
-    @app_commands.command(name="leave", description="الخروج من عائلة/كلان أنت عضو فيها")
-    @app_commands.guild_only()
-    @app_commands.describe(group="العائلة/الكلان (إذا أنت عضو في أكثر من وحدة)")
-    async def leave(self, interaction: discord.Interaction, group: Optional[str] = None):
+    async def do_leave(self, interaction: discord.Interaction, group: Optional[str] = None):
         gid = interaction.guild_id
         rows = await db.get_member_groups(gid, interaction.user.id)
         asset = await pick_group(interaction, rows, group, "❌ أنت مو عضو في أي عائلة/كلان.")
@@ -811,15 +864,8 @@ class Shop(commands.Cog):
                 pass
         await reply(interaction, "✅ تم خروجك.", ephemeral=True)
 
-    @leave.autocomplete("group")
-    async def leave_group_ac(self, interaction: discord.Interaction, current: str):
-        rows = await db.get_member_groups(interaction.guild_id, interaction.user.id)
-        return group_choices(interaction.guild, rows, current)
 
-    @app_commands.command(name="resign", description="التخلي عن النيابة في عائلة/كلان (تبقى عضو)")
-    @app_commands.guild_only()
-    @app_commands.describe(group="العائلة/الكلان (إذا أنت نائب في أكثر من وحدة)")
-    async def resign(self, interaction: discord.Interaction, group: Optional[str] = None):
+    async def do_resign(self, interaction: discord.Interaction, group: Optional[str] = None):
         gid = interaction.guild_id
         rows = await db.get_member_groups(gid, interaction.user.id, deputy_only=True)
         asset = await pick_group(interaction, rows, group, "❌ أنت مو نائب في أي عائلة/كلان.")
@@ -829,14 +875,8 @@ class Shop(commands.Cog):
         await reply(interaction, "✅ تخليت عن النيابة، وتقدر ترقّي عائلتك لكلان الحين إذا ما عندك نيابة ثانية.",
                     ephemeral=True)
 
-    @resign.autocomplete("group")
-    async def resign_group_ac(self, interaction: discord.Interaction, current: str):
-        rows = await db.get_member_groups(interaction.guild_id, interaction.user.id, deputy_only=True)
-        return group_choices(interaction.guild, rows, current)
 
-    @app_commands.command(name="kick_member", description="طرد عضو من عائلتك/كلانك (للمالك فقط)")
-    @app_commands.guild_only()
-    async def kick_member(self, interaction: discord.Interaction, member: discord.Member):
+    async def do_kick(self, interaction: discord.Interaction, member: discord.Member, group: Optional[str] = None):
         gid = interaction.guild_id
         asset = await db.get_asset(gid, interaction.user.id, "group")
         if not asset:

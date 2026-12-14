@@ -368,7 +368,7 @@ async def show_member(interaction: discord.Interaction, back, note: str = None):
     emb = discord.Embed(
         title="👥 أوامر الأعضاء", color=discord.Color.blurple(),
         description=((note + "\n\n") if note else "") +
-                    "نفس نظام الأوامر الإدارية بس للأوامر العامة (`/profile` و`/daily` و`/rank` و`/shop` وغيرها): "
+                    "نفس نظام الأوامر الإدارية بس للأوامر العامة (`/profile` و`/daily` و`/store` و`/role` وغيرها): "
                     "تقدر **تعطل** أي أمر، تحدد **مين يستخدمه** (رتب)، **القنوات** المسموحة له، "
                     "وتضيف له **اختصارات نصية** يكتبها العضو في الشات بدل السلاش.")
     emb.add_field(name="⚙️ الأوامر", value=f"المخصصة: **{changed}** • المعطلة: **{disabled}** • "

@@ -28,23 +28,6 @@ class Utility(commands.Cog):
 
         await reply(interaction, embed=embed)
 
-    @app_commands.command(name="server", description="تفاصيل وإحصائيات السيرفر الشاملة")
-    async def server(self, interaction: discord.Interaction):
-        g = interaction.guild
-        created_ts = int(g.created_at.timestamp())
-
-        embed = discord.Embed(title=f"🏰 إحصائيات سيرفر - {g.name}", color=discord.Color.blurple())
-        if g.icon:
-            embed.set_thumbnail(url=g.icon.url)
-            
-        embed.add_field(name="المالك (Owner)", value=g.owner.mention if g.owner else "غير معروف", inline=True)
-        embed.add_field(name="عدد الأعضاء", value=f"`{g.member_count:,}` عضو", inline=True)
-        embed.add_field(name="عدد الرومات", value=f"`{len(g.channels)}` قناة", inline=True)
-        embed.add_field(name="مستوى البوستات", value=f"Level `{g.premium_tier}` ({g.premium_subscription_count} Boosts)", inline=True)
-        embed.add_field(name="تاريخ إنشاء السيرفر", value=f"<t:{created_ts}:F> (<t:{created_ts}:R>)", inline=False)
-
-        await reply(interaction, embed=embed)
-
     @app_commands.command(name="avatar", description="إظهار صورة البروفايل لأي شخص")
     async def avatar(self, interaction: discord.Interaction, member: Optional[discord.Member] = None):
         target = member or interaction.user
@@ -66,22 +49,6 @@ class Utility(commands.Cog):
         except Exception:
             await reply(interaction, "❌ تعذر جلب بانر هذا المستخدم.", ephemeral=True)
 
-    @app_commands.command(name="roles", description="عرض قائمة رتب السيرفر")
-    async def roles(self, interaction: discord.Interaction):
-        roles_list = [r.mention for r in reversed(interaction.guild.roles) if r != interaction.guild.default_role]
-        roles_str = ", ".join(roles_list[:30])
-        extra_count = len(roles_list) - 30 if len(roles_list) > 30 else 0
-        
-        if extra_count > 0:
-            roles_str += f"\n...و `{extra_count}` رتب أخرى."
-
-        embed = discord.Embed(
-            title=f"🎭 رتب السيرفر ({len(roles_list)})", 
-            description=roles_str if roles_str else "لا توجد رتب", 
-            color=discord.Color.dark_teal()
-        )
-        await reply(interaction, embed=embed)
-
     @app_commands.command(name="ping", description="فحص سرعة استجابة البوت (Latency)")
     async def ping(self, interaction: discord.Interaction):
         latency = round(self.bot.latency * 1000)
@@ -98,15 +65,6 @@ class Utility(commands.Cog):
         embed.add_field(name="مكتبة التشغيل", value="ما اتوقع انك مهتم", inline=True)
         embed.add_field(name="نظام التلفيل", value="كتابي + صوتي مفعل", inline=True)
         await reply(interaction, embed=embed)
-
-    @app_commands.command(name="poll", description="إنشاء استبيان تصويت سريع للأعضاء")
-    async def poll(self, interaction: discord.Interaction, question: str):
-        embed = discord.Embed(title="📊 استبيان وتصويت جديد", description=question, color=discord.Color.green())
-        embed.set_footer(text=f"تم إنشاؤه بواسطة: {interaction.user.display_name}")
-        await reply(interaction, "✅ تم إنشاء التصويت!", ephemeral=True)
-        msg = await interaction.channel.send(embed=embed)
-        await msg.add_reaction("👍")
-        await msg.add_reaction("👎")
 
 async def setup(bot):
     await bot.add_cog(Utility(bot))

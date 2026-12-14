@@ -147,6 +147,7 @@ class XOView(discord.ui.View):
     def __init__(self, px: discord.Member, po: Optional[discord.Member], session: gc.Session, level: Optional[str] = None):
         super().__init__(timeout=120)   # يتجدد مع كل نقلة
         self.px, self.po, self.session, self.level = px, po, session, level
+        session.views.append(self)
         self.turn = px
         self.board = [None] * 9
         self.message: discord.Message = None
@@ -262,6 +263,7 @@ class XOChallengeView(discord.ui.View):
     def __init__(self, author: discord.Member, session: gc.Session, target: discord.Member = None):
         super().__init__(timeout=60)
         self.author, self.target, self.session = author, target, session
+        session.views.append(self)
         self.message: discord.Message = None
 
     @discord.ui.button(label="انضم / قبول", style=discord.ButtonStyle.success, emoji="🎮")
@@ -313,6 +315,7 @@ class XOModeView(discord.ui.View):
     def __init__(self, author: discord.Member, session: gc.Session):
         super().__init__(timeout=60)
         self.author, self.session = author, session
+        session.views.append(self)
         self.message: discord.Message = None
         ev = session.event
         pvp = discord.ui.Button(label="ضد لاعب" + ("" if ev else f" • ${XO_PVP['fee']}"), emoji="👥",
@@ -856,7 +859,7 @@ class Games(commands.Cog):
         emb.add_field(name="👥 الجماعية", value="\n".join(group), inline=False)
         if events:
             emb.add_field(name="🎪 الفعاليات (وقت الفعالية بس)", value="\n".join(events), inline=False)
-        emb.add_field(name="⭐ نقاط اللعب", value="`Z.points` • `Z.نقاط` — افتح بها بكجات الألقاب من `/packs` 🎁", inline=False)
+        emb.add_field(name="⭐ نقاط اللعب", value="`Z.points` • `Z.نقاط` — افتح بها بكجات الألقاب من `/store` ← البكجات 🎁", inline=False)
         emb.set_footer(text="📖 اضغط الزر تحت لشرح الألعاب والأسعار")
         await message.channel.send(embed=emb, view=self.help_view)
 
@@ -911,7 +914,7 @@ class Games(commands.Cog):
         for ent in gc.CATALOG.values():
             if ent["section"] == "group":
                 put(multi, ent, (f"{ent['desc']}\n" if ent.get("desc") else "") + ent["value"](event, mult))
-        multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة تلعبها، وتفتح بها بكجات الألقاب من `/packs` 🎁", inline=False)
+        multi.add_field(name="⭐ نقاط اللعب", value="`Z.points` تشوف نقاطك. تحصلها في كل لعبة تلعبها، وتفتح بها بكجات الألقاب من `/store` ← البكجات 🎁", inline=False)
 
         embeds = [solo, multi]
         # ───────── 🎪 الفعاليات ─────────
@@ -987,6 +990,16 @@ class Games(commands.Cog):
         await self._event_switch(message.channel, message.guild.id, on)
         return True
 
+    async def stop_games(self, message: discord.Message):
+        if not message.channel.permissions_for(message.author).manage_messages:
+            return
+        count = await gc.stop_channel(message.channel.id)
+        text = f"🛑 تم إيقاف {count} لعبة، ورجعت رسوم الدخول." if count else "ما فيه ألعاب شغالة هنا."
+        try:
+            await message.channel.send(text, delete_after=15)
+        except discord.HTTPException:
+            pass
+
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
@@ -1000,7 +1013,9 @@ class Games(commands.Cog):
         if not parts:
             return
         name = parts[0].lower()
-        if name in LIST_ALIASES:
+        if name in ("ايقاف", "إيقاف", "stop"):
+            await self.stop_games(message)
+        elif name in LIST_ALIASES:
             await self.send_list(message)
         elif name in ("xo", XO_AR, "اكسو"):
             await self.start_xo(message)

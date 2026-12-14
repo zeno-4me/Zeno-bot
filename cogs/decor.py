@@ -522,7 +522,7 @@ class DecorView(discord.ui.View):
                              (f" (لون إضافي لإطار تملكه)" if self.tab == "frame" and owns_shape(self.items, self.sel['frame']) else ""))
         else:
             if self.tab == "title" and self.store and not self.titles:
-                lines.append("ما فيه ألقاب للبيع حالياً. الإدارة تضيفها من /dashboard ← 🎨 التزيين.\n🎁 ألقاب الألعاب النادرة تطلع من البكجات: اكتب **/packs**")
+                lines.append("ما فيه ألقاب للبيع حالياً. الإدارة تضيفها من /dashboard ← 🎨 التزيين.\n🎁 ألقاب الألعاب النادرة تطلع من البكجات: اكتب **/store** ← البكجات")
             elif self.tab in ("frame", "bg", "title") and not self.store and len(self._all_options()) <= 1:
                 lines.append("ما عندك عناصر هنا بعد. اشترها من /store 🛍️")
             else:
@@ -582,14 +582,36 @@ async def open_panel(interaction: discord.Interaction, mode: str):
     await interaction.followup.send(embed=emb, file=file, view=view, ephemeral=True)
 
 
+class StoreHub(discord.ui.View):
+    def __init__(self, bot):
+        super().__init__(timeout=300)
+        self.bot = bot
+
+    @discord.ui.button(label="الرتب والعوائل", emoji="👑", style=discord.ButtonStyle.primary)
+    async def roles(self, i: discord.Interaction, _):
+        await self.bot.get_cog("Shop").open_shop(i)
+
+    @discord.ui.button(label="التزيين", emoji="🎨", style=discord.ButtonStyle.primary)
+    async def decor(self, i: discord.Interaction, _):
+        await open_panel(i, "store")
+
+    @discord.ui.button(label="البكجات", emoji="📦", style=discord.ButtonStyle.primary)
+    async def packs(self, i: discord.Interaction, _):
+        await self.bot.get_cog("Packs").open_packs(i)
+
+
 class Decor(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
 
-    @app_commands.command(name="store", description="متجر التزيين: إطارات وخلفيات وأطقم وألقاب لبطاقة بروفايلك (مع معاينة قبل الشراء)")
+    @app_commands.command(name="store", description="المتجر الموحد: الرتب والعوائل، التزيين، وبكجات الألقاب")
     @app_commands.guild_only()
     async def store(self, interaction: discord.Interaction):
-        await open_panel(interaction, "store")
+        emb = discord.Embed(title="🛒 المتجر", color=discord.Color.gold(), description=(
+            "👑 **الرتب والعوائل** — رتبة خاصة، عائلة، كلان\n"
+            "🎨 **التزيين** — إطارات وخلفيات وألقاب للبروفايل\n"
+            "📦 **البكجات** — ألقاب نادرة بنقاط اللعب"))
+        await reply(interaction, embed=emb, view=StoreHub(self.bot), ephemeral=True)
 
     @app_commands.command(name="inventory", description="مقتنياتك: جهّز أي إطار أو خلفية أو لقب اشتريته مجاناً")
     @app_commands.guild_only()

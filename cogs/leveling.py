@@ -337,15 +337,6 @@ class Leveling(commands.Cog):
         await self.bot.wait_until_ready()
 
     # ───────────── الأوامر ─────────────
-    @app_commands.command(name="rank", description="بطاقة مستواك: اللفل الأساسي والكتابي والصوتي والمركز")
-    @app_commands.guild_only()
-    async def rank(self, interaction: discord.Interaction, member: Optional[discord.Member] = None):
-        target = member or interaction.user
-        if target.bot:
-            return await reply(interaction, "❌ البوتات ما عندها مستوى!", ephemeral=True)
-        embed = await build_rank_embed(interaction.guild, target)
-        await reply(interaction, embed=embed, view=RankMainView(target, interaction.user.id))
-
     @app_commands.command(name="top", description="قائمة المتصدرين (اللفل الأساسي / الكتابي / الصوتي / الكريدت)")
     @app_commands.guild_only()
     async def top(self, interaction: discord.Interaction,

@@ -67,19 +67,25 @@ class HelpView(discord.ui.View):
 
 # ───────────── الاقتراحات ─────────────
 def suggestion_embed(data: dict) -> discord.Embed:
-    status = {"open": ("💡 اقتراح", 0x5865F2), "yes": ("✅ اقتراح مقبول", 0x57F287), "no": ("❌ اقتراح مرفوض", 0xED4245)}
-    title, color = status[data["status"]]
-    e = discord.Embed(title=title, description=data["text"], color=color)
-    votes = list(data["votes"].values())
-    e.add_field(name="👍", value=str(votes.count(1)))
-    e.add_field(name="👎", value=str(votes.count(-1)))
+    status, color = {"open": ("🗳️ التصويت مفتوح", 0x5865F2), "yes": ("✅ تم قبول الاقتراح", 0x57F287),
+                     "no": ("❌ تم رفض الاقتراح", 0xED4245)}[data["status"]]
+    e = discord.Embed(title="💡 اقتراح جديد", color=color,
+                      description="\n".join(f"> {line}" for line in data["text"].splitlines()))
+    if data.get("name"):
+        e.set_author(name=data["name"], icon_url=data.get("avatar"))
     e.add_field(name="صاحب الاقتراح", value=f"<@{data['author']}>")
+    e.add_field(name="الحالة", value=status)
     return e
 
 
 class SuggestView(discord.ui.View):
-    def __init__(self):
+    """العداد يظهر على أزرار التصويت نفسها."""
+    def __init__(self, data: dict = None):
         super().__init__(timeout=None)
+        if data:
+            votes = list(data["votes"].values())
+            self.up.label, self.down.label = str(votes.count(1)), str(votes.count(-1))
+            self.up.disabled = self.down.disabled = data["status"] != "open"
 
     async def _act(self, i: discord.Interaction, vote=None, status=None):
         data = await db.kv_get(i.guild_id, "suggest", i.message.id)
@@ -91,26 +97,28 @@ class SuggestView(discord.ui.View):
             data["status"] = status
         elif data["status"] != "open":
             return await reply(i, "❌ التصويت مقفل.", ephemeral=True)
+        elif data["votes"].get(str(i.user.id)) == vote:
+            del data["votes"][str(i.user.id)]   # ضغط نفس الزر مرة ثانية = سحب الصوت
         else:
             data["votes"][str(i.user.id)] = vote
         await db.kv_set(i.guild_id, "suggest", i.message.id, data)
         if not i.response.is_done():
             await i.response.defer()
-        await i.message.edit(embed=suggestion_embed(data))
+        await i.message.edit(embed=suggestion_embed(data), view=SuggestView(data))
 
-    @discord.ui.button(emoji="👍", style=discord.ButtonStyle.secondary, custom_id="zsug:up")
+    @discord.ui.button(label="0", emoji="👍", style=discord.ButtonStyle.success, custom_id="zsug:up")
     async def up(self, i, b):
         await self._act(i, vote=1)
 
-    @discord.ui.button(emoji="👎", style=discord.ButtonStyle.secondary, custom_id="zsug:down")
+    @discord.ui.button(label="0", emoji="👎", style=discord.ButtonStyle.danger, custom_id="zsug:down")
     async def down(self, i, b):
         await self._act(i, vote=-1)
 
-    @discord.ui.button(label="قبول", style=discord.ButtonStyle.success, custom_id="zsug:yes")
+    @discord.ui.button(label="قبول", style=discord.ButtonStyle.secondary, custom_id="zsug:yes")
     async def yes(self, i, b):
         await self._act(i, status="yes")
 
-    @discord.ui.button(label="رفض", style=discord.ButtonStyle.danger, custom_id="zsug:no")
+    @discord.ui.button(label="رفض", style=discord.ButtonStyle.secondary, custom_id="zsug:no")
     async def no(self, i, b):
         await self._act(i, status="no")
 
@@ -174,9 +182,10 @@ class Community(commands.Cog):
     async def suggest(self, interaction: discord.Interaction, text: app_commands.Range[str, 3, 1500]):
         cfg = await db.kv_get(interaction.guild_id, "community", default={})
         ch = interaction.guild.get_channel(cfg.get("suggest_channel", 0)) or interaction.channel
-        data = {"text": text, "author": interaction.user.id, "status": "open", "votes": {}}
+        data = {"text": text, "author": interaction.user.id, "status": "open", "votes": {},
+                "name": interaction.user.display_name, "avatar": interaction.user.display_avatar.url}
         try:
-            msg = await ch.send(embed=suggestion_embed(data), view=SuggestView(), allowed_mentions=NONE)
+            msg = await ch.send(embed=suggestion_embed(data), view=SuggestView(data), allowed_mentions=NONE)
         except discord.HTTPException:
             return await reply(interaction, "❌ ما قدرت أرسل في روم الاقتراحات.", ephemeral=True)
         await db.kv_set(interaction.guild_id, "suggest", msg.id, data)

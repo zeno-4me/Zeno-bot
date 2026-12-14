@@ -68,6 +68,7 @@ class C4View(discord.ui.View):
     def __init__(self, seats, session: gc.Session, level: Optional[str] = None):
         super().__init__(timeout=180)       # يتجدد مع كل نقلة
         self.seats, self.session, self.level = list(seats), session, level
+        session.views.append(self)
         self.board = eng.Board()
         self.tt = {}
         self.message: Optional[discord.Message] = None
@@ -232,6 +233,7 @@ class C4ChallengeView(discord.ui.View):
     def __init__(self, author: discord.Member, session: gc.Session, target: discord.Member = None):
         super().__init__(timeout=60)
         self.author, self.target, self.session = author, target, session
+        session.views.append(self)
         self.message: Optional[discord.Message] = None
 
     @discord.ui.button(label="انضم / قبول", style=discord.ButtonStyle.success, emoji="🎮")
@@ -282,6 +284,7 @@ class C4ModeView(discord.ui.View):
     def __init__(self, author: discord.Member, session: gc.Session):
         super().__init__(timeout=60)
         self.author, self.session = author, session
+        session.views.append(self)
         self.message: Optional[discord.Message] = None
         ev = session.event
         pvp = discord.ui.Button(label="ضد لاعب" + ("" if ev else f" • ${C4_PVP['fee']}"), emoji="👥",

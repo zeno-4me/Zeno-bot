@@ -1,4 +1,6 @@
 """الرومات الصوتية المؤقتة بواجهة أزرار (نفس خيارات TempVoice)."""
+from pathlib import Path
+
 import discord
 from discord.ext import commands
 
@@ -18,11 +20,29 @@ REGIONS = {"تلقائي": None, "الهند": "india", "سنغافورة": "sin
            "اليابان": "japan", "هونغ كونغ": "hongkong", "البرازيل": "brazil", "سيدني": "sydney"}
 
 
-def panel_embed() -> discord.Embed:
-    rows = [" • ".join(f"{e} {n}" for _, e, n in BUTTONS[i:i + 5]) for i in (0, 5, 10)]
-    return discord.Embed(title="TempVoice Interface", color=0xD23153,
-                         description="يمكن استخدام هذه **الواجهة** لإدارة الرومات الصوتية المؤقتة.\n\n"
-                                     + "\n".join(rows) + "\n\nاضغط الأزرار بالأسفل وأنت داخل رومك.")
+ART = Path(__file__).resolve().parent.parent / "assets" / "tempvoice"
+
+
+async def load_emojis(bot):
+    """يرفع أيقونات الأزرار كإيموجيات خاصة بالبوت (مرة وحدة) ويحفظها على bot."""
+    try:
+        have = {e.name: e for e in await bot.fetch_application_emojis()}
+        found = {}
+        for key, _, _ in BUTTONS:
+            name = f"ztv_{key}"
+            found[key] = have.get(name) or await bot.create_application_emoji(
+                name=name, image=(ART / f"{key}.png").read_bytes())
+        bot.zeno_tv_emojis = found
+    except (discord.HTTPException, OSError, AttributeError) as e:
+        print(f"⚠️ إيموجيات الرومات المؤقتة (بنستخدم العادية): {e}")
+
+
+async def send_panel(bot, channel, content=None):
+    e = discord.Embed(title="🔊 Voice", color=0x5B5BD6,
+                      description="اضغط الزر المطابق للصورة وأنت داخل رومك.")
+    e.set_image(url="attachment://panel.png")
+    await channel.send(content, embed=e, file=discord.File(ART / "panel.png", filename="panel.png"),
+                       view=TempVoiceView(getattr(bot, "zeno_tv_emojis", None)))
 
 
 async def set_perm(channel, target, **perms):
@@ -132,10 +152,10 @@ async def do_user(action, i, user, room, data):
 
 
 class TempVoiceView(discord.ui.View):
-    def __init__(self):
+    def __init__(self, emojis: dict = None):
         super().__init__(timeout=None)
         for n, (key, emoji, _) in enumerate(BUTTONS):
-            b = discord.ui.Button(emoji=emoji, custom_id=f"ztv:{key}", row=n // 5, style=discord.ButtonStyle.secondary)
+            b = discord.ui.Button(emoji=(emojis or {}).get(key) or emoji, custom_id=f"ztv:{key}", row=n // 5, style=discord.ButtonStyle.secondary)
             b.callback = self.handler(key)
             self.add_item(b)
 
@@ -251,6 +271,8 @@ class TempVoice(commands.Cog):
 
     @commands.Cog.listener()
     async def on_ready(self):
+        if not getattr(self.bot, "zeno_tv_emojis", None):
+            await load_emojis(self.bot)
         for gid, cid, data in await db.kv_items("tvroom"):
             guild = self.bot.get_guild(gid)
             if not guild:
@@ -277,14 +299,15 @@ class TempVoice(commands.Cog):
             overwrites = dict(after.channel.category.overwrites) if after.channel.category else {}
             overwrites[member] = discord.PermissionOverwrite(view_channel=True, connect=True, send_messages=True)
             overwrites[member.guild.me] = discord.PermissionOverwrite(
-                view_channel=True, connect=True, manage_channels=True, move_members=True, send_messages=True)
+                view_channel=True, connect=True, manage_channels=True, move_members=True, send_messages=True,
+                embed_links=True, attach_files=True)
             try:
                 room = await member.guild.create_voice_channel(
                     f"🔊 {member.display_name}"[:90], category=after.channel.category, overwrites=overwrites)
                 await db.kv_set(gid, "tvroom", room.id, {"owner": member.id, "waiting": 0})
                 await member.move_to(room)
-                await room.send(member.mention, embed=panel_embed(), view=TempVoiceView())
-            except discord.HTTPException as e:
+                await send_panel(self.bot, room, member.mention)
+            except (discord.HTTPException, OSError) as e:
                 print(f"⚠️ روم مؤقت: {e}")
             return
         for g, cid, data in await db.kv_items("tvroom"):

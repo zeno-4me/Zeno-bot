@@ -139,9 +139,9 @@ async def open_tempvoice(interaction: discord.Interaction, back):
             cat = await guild.create_category("الرومات المؤقتة")
             text = await guild.create_text_channel("واجهة-الروم", category=cat, overwrites={
                 guild.default_role: discord.PermissionOverwrite(send_messages=False),
-                guild.me: discord.PermissionOverwrite(send_messages=True)})
+                guild.me: discord.PermissionOverwrite(send_messages=True, embed_links=True, attach_files=True)})
             voice = await guild.create_voice_channel("➕ إنشاء روم", category=cat)
-            await text.send(embed=tv.panel_embed(), view=tv.TempVoiceView())
+            await tv.send_panel(i.client, text)
         except discord.HTTPException:
             return await reply(i, "❌ أحتاج صلاحية إدارة القنوات والصلاحيات.", ephemeral=True)
         await _update(guild.id, "tempvoice", lobby=voice.id)
@@ -168,10 +168,20 @@ async def open_tempvoice(interaction: discord.Interaction, back):
         await _update(guild.id, "tempvoice", lobby=0)
         await open_tempvoice(i, back)
 
+    async def resend(i):
+        if not i.response.is_done():
+            await i.response.defer()
+        try:
+            await tv.send_panel(i.client, i.channel)
+            await reply(i, "✅ انرسلت الواجهة هنا.", ephemeral=True)
+        except discord.HTTPException:
+            await reply(i, "❌ ما أقدر أرسل هنا (أحتاج إرسال الرسائل وإرفاق الملفات).", ephemeral=True)
+
+    view.add_btn("إرسال الواجهة هنا", resend, row=1, emoji="📨")
     view.add_btn("إنشاء تلقائي", create, discord.ButtonStyle.success, row=0)
     view.add_btn("اختيار روم موجود", pick, row=0)
     view.add_btn("إيقاف", off, discord.ButtonStyle.danger, row=0)
-    view.add_back(back, row=1)
+    view.add_back(back, row=2)
     await show(interaction, emb, view)
 
 
