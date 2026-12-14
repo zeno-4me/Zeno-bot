@@ -738,7 +738,8 @@ class Database:
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_frame TEXT DEFAULT '';",
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_bg TEXT DEFAULT '';",
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_title INT DEFAULT 0;",
-                "CREATE TABLE IF NOT EXISTS zeno_kv (guild_id BIGINT, kind TEXT, key TEXT, data TEXT, PRIMARY KEY (guild_id, kind, key));"
+                "CREATE TABLE IF NOT EXISTS zeno_kv (guild_id BIGINT, kind TEXT, key TEXT, data TEXT, PRIMARY KEY (guild_id, kind, key));",
+                "CREATE TABLE IF NOT EXISTS zeno_backups (name TEXT PRIMARY KEY, source_guild BIGINT, created DOUBLE PRECISION, data TEXT);"
             ]
 
             for query in alter_queries:
