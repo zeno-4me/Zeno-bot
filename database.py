@@ -185,11 +185,11 @@ MESSAGE_DEFS = {
         "text": "🚨 تم طردك من سيرفر **{server}**\nالسبب: {reason}",
         "vars": "{name} {moderator} {reason} {server}"},
     "timeout_public": {"cat": "⚖️ العقوبات", "label": "كتم (يظهر في الشات)", "delete_after": 0,
-        "text": "🤐 تم كتم {user} لمدة `{minutes}` دقيقة | السبب: {reason}",
-        "vars": "{user} {name} {moderator} {reason} {minutes} {server}"},
+        "text": "🤐 تم كتم {user} لمدة `{duration}` | السبب: {reason}",
+        "vars": "{duration} {user} {name} {moderator} {reason} {minutes} {server}"},
     "timeout_dm": {"cat": "⚖️ العقوبات", "label": "كتم (خاص للعضو)", "enabled": False, "delete_after": 0,
-        "text": "🤐 تم كتمك في **{server}** لمدة {minutes} دقيقة\nالسبب: {reason}",
-        "vars": "{name} {moderator} {reason} {minutes} {server}"},
+        "text": "🤐 تم كتمك في **{server}** لمدة {duration}\nالسبب: {reason}",
+        "vars": "{duration} {name} {moderator} {reason} {minutes} {server}"},
     "unmute_public": {"cat": "⚖️ العقوبات", "label": "فك الكتم", "delete_after": 0,
         "text": "🔊 تم فك الكتم عن {user}",
         "vars": "{user} {name} {moderator} {server}"},
@@ -737,7 +737,8 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_cosm_titles_guild ON cosmetic_titles (guild_id);",
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_frame TEXT DEFAULT '';",
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_bg TEXT DEFAULT '';",
-                "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_title INT DEFAULT 0;"
+                "ALTER TABLE economy ADD COLUMN IF NOT EXISTS eq_title INT DEFAULT 0;",
+                "CREATE TABLE IF NOT EXISTS zeno_kv (guild_id BIGINT, kind TEXT, key TEXT, data TEXT, PRIMARY KEY (guild_id, kind, key));"
             ]
 
             for query in alter_queries:
@@ -1391,6 +1392,53 @@ class Database:
             total = await conn.fetchval(
                 "SELECT COUNT(*) FROM user_levels WHERE guild_id = $1 AND (text_xp + voice_xp) > 0", guild_id)
         return int(pos), int(max(total or 0, pos))
+
+    # --- مخزن عام للمزايا الإضافية: يتحمل بالذاكرة مرة وحدة (عشان ما نصحّي Neon) ---
+    async def kv_load(self) -> dict:
+        if getattr(self, "_kv", None) is None:
+            if getattr(self, "_kv_lock", None) is None:
+                self._kv_lock = asyncio.Lock()
+            async with self._kv_lock:
+                if getattr(self, "_kv", None) is None:
+                    await self._ensure_connection()
+                    async with self.pool.acquire() as conn:
+                        rows = await conn.fetch("SELECT guild_id, kind, key, data FROM zeno_kv")
+                    self._kv = {(r["guild_id"], r["kind"], r["key"]): json.loads(r["data"]) for r in rows}
+        return self._kv
+
+    async def kv_get(self, guild_id: int, kind: str, key="", default=None):
+        value = (await self.kv_load()).get((guild_id, kind, str(key)))
+        return copy.deepcopy(value) if value is not None else default
+
+    async def kv_set(self, guild_id: int, kind: str, key, data):
+        cache = await self.kv_load()
+        async with self.pool.acquire() as conn:
+            await conn.execute(
+                "INSERT INTO zeno_kv (guild_id, kind, key, data) VALUES ($1, $2, $3, $4) "
+                "ON CONFLICT (guild_id, kind, key) DO UPDATE SET data = EXCLUDED.data",
+                guild_id, kind, str(key), json.dumps(data, ensure_ascii=False))
+        cache[(guild_id, kind, str(key))] = copy.deepcopy(data)
+
+    async def kv_del(self, guild_id: int, kind: str, key=""):
+        cache = await self.kv_load()
+        async with self.pool.acquire() as conn:
+            await conn.execute("DELETE FROM zeno_kv WHERE guild_id = $1 AND kind = $2 AND key = $3",
+                               guild_id, kind, str(key))
+        cache.pop((guild_id, kind, str(key)), None)
+
+    async def kv_items(self, kind: str) -> list:
+        return [(g, k, copy.deepcopy(v)) for (g, t, k), v in list((await self.kv_load()).items()) if t == kind]
+
+    async def open_tickets(self):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetch("SELECT channel_id, guild_id FROM tickets WHERE status = 'open'")
+
+    async def delete_warning(self, guild_id: int, warning_id: int) -> bool:
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            res = await conn.execute("DELETE FROM warnings WHERE guild_id = $1 AND id = $2", guild_id, warning_id)
+        return res.endswith("1")
 
     async def add_warning(self, guild_id: int, user_id: int, moderator_id: int, reason: str):
         await self._ensure_connection()
