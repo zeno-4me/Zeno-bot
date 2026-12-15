@@ -5,9 +5,9 @@ from discord.ext import commands
 
 from zutils import DEFAULT_BADWORDS
 try:
-    from cogs.dash_extras import open_protection, open_tempvoice, open_community
+    from cogs.dash_extras import open_protection, open_tempvoice, open_community, open_separator
 except ImportError:
-    from dash_extras import open_protection, open_tempvoice, open_community
+    from dash_extras import open_protection, open_tempvoice, open_community, open_separator
 from database import db, reply, edit_reply, LINK_PLATFORMS
 
 try:
@@ -492,6 +492,7 @@ SECTIONS = {
     "shop": ("🛒", "المتجر", "رتبة مرجع العائلات والكلانات", open_shop),
     "decor": ("🎨", "التزيين", "ألقاب المتجر وأسعارها", open_decor),
     "tempvoice": ("🔊", "الرومات المؤقتة", "روم صوتي خاص تلقائياً", open_tempvoice),
+    "separator": ("➖", "الفاصل", "صورة بعد كل رسالة في رومات محددة", open_separator),
     "community": ("🎫", "الاقتراحات والتذاكر", "التقييم والإغلاق التلقائي", open_community),
     "admin": ("👮", "أوامر الإدارة", "الرتب والصلاحيات والسجلات", open_admin),
     "members": ("👥", "أوامر الأعضاء", "التعطيل والقنوات والاختصارات", open_member),
@@ -499,7 +500,7 @@ SECTIONS = {
 CATEGORIES = {
     "community_": ("👋", "الأعضاء والتفاعل", ("welcome", "levels", "shortcuts", "messages")),
     "fun": ("🎮", "الترفيه والاقتصاد", ("games", "events", "shop", "decor")),
-    "tools": ("🧰", "الأدوات", ("tempvoice", "community")),
+    "tools": ("🧰", "الأدوات", ("tempvoice", "community", "separator")),
     "staff": ("👮", "الإدارة والأوامر", ("admin", "members")),
 }
 

@@ -22,7 +22,7 @@ async def show_shop(interaction: discord.Interaction, back):
     me_top = guild.me.top_role
 
     if anchor is None:
-        status = "⚠️ ما تم تحديد رتبة — الرتب الجديدة تنشأ بأسفل قائمة الرتب."
+        status = f"⚠️ ما تم تحديد رتبة — البوت ينشئ الرتبة ثم يرفعها تحت رتبته ({me_top.mention}) مباشرة، يعني فوق أغلب الرتب. حدد رتبة مرجع لو تبيها تحت رتبة معينة."
     elif anchor.position >= me_top.position:
         status = f"❌ {anchor.mention} فوق رتبة البوت ({me_top.mention}) أو بنفس مستواها. ارفع رتبة البوت فوقها."
     else:

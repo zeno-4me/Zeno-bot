@@ -2,16 +2,16 @@
 متجر السيرفر: رتبة خاصة / عائلة / كلان.
 
 القواعد:
-  • كل شخص يملك رتبة خاصة وحدة وعائلة وحدة فقط (والكلان ترقية للعائلة: لازم تشتري العائلة أول).
+  • كل شخص يقدر يملك رتبة خاصة + عائلة + كلان بنفس الوقت (وحدة من كل نوع)، وكلها مستقلة.
   • العضو يقدر ينضم لأكثر من عائلة/كلان.
-  • /role  : لوحة تحكم (اسم الرتبة، الاختصارات، النواب، تعليمات). أول تعديل مجاني، بعدها 10k.
-  • عدد الاختصارات: رتبة خاصة 5 • عائلة 10 • كلان 15 (إضافة/تعديل اختصار = تعديل، والحذف مجاني).
-  • الاختصارات تشتغل بس لأصحاب الرتبة (مالك الرتبة الخاصة / أعضاء العائلة أو الكلان).
-  • /invite: المالك أو نوابه يدعون عضو (يقبل أو يرفض). 3 دعوات بأقل من دقيقة = حظر 10 دقائق
-    على العائلة/الكلان كلها (المالك + النواب).
-  • النائب ما يقدر يرقّي عائلته لكلان إلا إذا تخلى عن النيابة.
-  • مكان إنشاء الرتب يحدده الأدمن من /dashboard (قسم المتجر): الرتب الجديدة تنحط تحت الرتبة المحددة.
+  • العائلة تنضم كاملة لكلان بموافقة صاحب الكلان، والعضو يقدر يطلب الانضمام لحاله (بموافقته أيضاً).
+  • /role  : لوحة تحكم (اسم الرتبة، الاختصار، النواب، تعليمات). أول تعديل مجاني، بعدها 10k.
+  • الاختصار: كلمة وحدة لكل رتبة، وعدد الردود: رتبة خاصة 5 • عائلة 10 • كلان 15 (يختار البوت رد عشوائي).
+    إضافة/تعديل رد أو تغيير الكلمة = تعديل، والحذف مجاني. يشتغل بس لأصحاب الرتبة.
+  • الدعوة: المالك أو نوابه يدعون عضو (يقبل أو يرفض). 3 دعوات بأقل من دقيقة = حظر 10 دقائق.
+  • الرتبة الجديدة تنشأ ثم ترفع: تحت رتبة المرجع (من /dashboard ← المتجر)، وبدونها تحت رتبة البوت مباشرة.
 """
+import random
 import time
 from typing import Optional
 
@@ -24,7 +24,7 @@ from database import db, reply, edit_reply, fmt_vars
 PRICES = {"private": 30_000, "family": 150_000, "clan": 500_000}
 EDIT_COST = 10_000
 MAX_DEPUTIES = 2
-SHORTCUT_LIMITS = {"private": 5, "family": 10, "clan": 15}   # أقصى عدد اختصارات لكل نوع رتبة
+SHORTCUT_LIMITS = {"private": 5, "family": 10, "clan": 15}   # أقصى عدد ردود لكل نوع رتبة
 KIND_AR = {"private": "رتبة خاصة", "family": "عائلة", "clan": "كلان"}
 KIND_EMOJI = {"private": "💎", "family": "🏠", "clan": "⚔️"}
 
@@ -32,6 +32,7 @@ INVITE_LIMIT = 3            # عدد الدعوات
 INVITE_WINDOW = 60          # خلال كم ثانية
 INVITE_BAN_SECONDS = 600    # مدة الحظر (10 دقائق)
 INVITE_EXPIRE = 300         # الدعوة تنتهي بعد 5 دقائق
+JOIN_COOLDOWN = 60          # ثواني بين طلبات الانضمام لنفس الشخص
 TRIGGER_COOLDOWN = 5        # ثواني بين كل رد اختصار بنفس القناة
 
 NO_PINGS = discord.AllowedMentions.none()
@@ -42,7 +43,7 @@ def shortcut_limit(kind: str) -> int:
 
 
 def slot_of(kind: str) -> str:
-    return "private" if kind == "private" else "group"
+    return kind   # كل نوع له خانته المستقلة: private / family / clan
 
 
 def money(n: int) -> str:
@@ -68,63 +69,40 @@ async def get_anchor(guild: discord.Guild):
     return role, None
 
 
+async def place_role(guild: discord.Guild, role: discord.Role, anchor) -> bool:
+    """يرفع الرتبة بعد إنشائها: تحت رتبة المرجع، أو تحت رتبة البوت مباشرة لو ما فيه مرجع."""
+    target = anchor.position if anchor else guild.me.top_role.position - 1
+    if target < 1:
+        return False
+    try:
+        await role.edit(position=target, reason="رفع رتبة المتجر")
+        return True
+    except discord.HTTPException:
+        return False
+
+
 async def do_purchase(interaction: discord.Interaction, kind: str) -> str:
     """ينفذ الشراء ويرجع نص النتيجة."""
     guild, member = interaction.guild, interaction.user
     gid, uid = guild.id, member.id
     price = PRICES[kind]
-    anchor = None
-    group = None
 
-    if kind != "clan":
-        if not guild.me.guild_permissions.manage_roles:
-            return "❌ البوت ما عنده صلاحية **إدارة الرتب**، كلّم الإدارة."
-        anchor, err = await get_anchor(guild)
-        if err:
-            return err
+    if not guild.me.guild_permissions.manage_roles:
+        return "❌ البوت ما عنده صلاحية **إدارة الرتب**، كلّم الإدارة."
+    anchor, err = await get_anchor(guild)
+    if err:
+        return err
+    if await db.get_asset(gid, uid, kind):
+        return f"❌ أنت تملك {KIND_AR[kind]} بالفعل (مسموح وحدة من كل نوع)."
 
-    # ── فحوصات الملكية ──
-    if kind == "private":
-        if await db.get_asset(gid, uid, "private"):
-            return "❌ أنت تملك رتبة خاصة بالفعل (مسموح وحدة فقط)."
-    elif kind == "family":
-        owned = await db.get_asset(gid, uid, "group")
-        if owned:
-            return f"❌ أنت تملك {KIND_AR[owned['kind']]} بالفعل (مسموح عائلة وحدة فقط)."
-    else:  # clan = ترقية
-        group = await db.get_asset(gid, uid, "group")
-        if not group:
-            return "❌ الكلان ترقية للعائلة، لازم تشتري **عائلة** أول."
-        if group["kind"] == "clan":
-            return "❌ عائلتك مترقية لكلان بالفعل."
-        if await db.has_deputy_post(gid, uid):
-            return "❌ أنت نائب في عائلة/كلان، لازم تتخلى عن النيابة أول (`/role`) عشان تقدر ترقّي عائلتك لكلان."
-
-    # ── الخصم ──
     if not await db.spend_credits(gid, uid, price):
         return f"❌ رصيدك ما يكفي. السعر: **{money(price)}**"
 
-    # ── ترقية الكلان: بس نغير النوع ──
-    if kind == "clan":
-        try:
-            await db.set_asset_kind(group["id"], "clan")
-        except Exception as e:
-            await _refund(gid, uid, price)
-            return f"❌ صار خطأ، تم استرجاع فلوسك.\n`{e}`"
-        role = guild.get_role(group["role_id"])
-        db.note(gid, "🛒 ترقية إلى كلان (المتجر)", f"العضو <@{uid}> رقّى عائلته{f' {role.mention}' if role else ''} (-{money(price)})", uid)
-        return f"⚔️ تمت ترقية عائلتك إلى **كلان**{f' ({role.mention})' if role else ''}! (-{money(price)})"
-
-    # ── إنشاء الرتبة (تحت رتبة المرجع إذا الأدمن حددها) ──
-    name = member.display_name[:32] if kind == "private" else f"عائلة {member.display_name}"[:32]
+    name = member.display_name[:32] if kind == "private" else f"{KIND_AR[kind]} {member.display_name}"[:32]
     role = None
     try:
         role = await guild.create_role(name=name, reason=f"شراء {KIND_AR[kind]} من المتجر ({member})")
-        if anchor:
-            try:
-                await role.edit(position=anchor.position, reason="وضع الرتبة تحت رتبة المتجر")
-            except discord.HTTPException:
-                pass   # تبقى الرتبة بأسفل القائمة، ما تأثر على الشراء
+        raised = await place_role(guild, role, anchor)
         await member.add_roles(role, reason="شراء من المتجر")
     except discord.HTTPException as e:
         await _refund(gid, uid, price)
@@ -145,9 +123,11 @@ async def do_purchase(interaction: discord.Interaction, kind: str) -> str:
         return "❌ أنت تملك واحدة بالفعل. تم استرجاع فلوسك."
 
     db.note(gid, f"🛒 شراء {KIND_AR[kind]} (المتجر)", f"العضو <@{uid}> اشترى {role.mention} بـ {money(price)}", uid)
-    extra = "\nعدّل اسمها بـ `/role` (أول تعديل مجاني)."
+    extra = "\nعدّل اسمها واختصارك بـ `/role` (أول تعديل مجاني)."
     if kind != "private":
-        extra += "\nادعُ أعضاء بـ `/role`، وعيّن نوابك من `/role`، وترقّها لكلان من `/store`."
+        extra += "\nادعُ أعضاء وعيّن نوابك من `/role`."
+    if not raised:
+        extra += "\n⚠️ ما قدرت أرفع الرتبة فوق، خل الإدارة ترفعها أو تحدد رتبة المرجع من `/dashboard`."
     return f"{KIND_EMOJI[kind]} تم شراء **{KIND_AR[kind]}** {role.mention} بـ **{money(price)}**!{extra}"
 
 
@@ -182,7 +162,7 @@ class ShopView(discord.ui.View):
         super().__init__(timeout=300)
         for kind, style in (("private", discord.ButtonStyle.primary), ("family", discord.ButtonStyle.success),
                             ("clan", discord.ButtonStyle.danger)):
-            label = f"{KIND_AR[kind]} — {PRICES[kind]:,}" if kind != "clan" else f"ترقية لكلان — {PRICES[kind]:,}"
+            label = f"{KIND_AR[kind]} — {PRICES[kind]:,}"
             b = discord.ui.Button(label=label, style=style, emoji=KIND_EMOJI[kind])
             b.callback = self._make_cb(kind)
             self.add_item(b)
@@ -191,7 +171,7 @@ class ShopView(discord.ui.View):
         async def cb(interaction: discord.Interaction):
             desc = {"private": "رتبة خاصة فيك لحالك.",
                     "family": "عائلة تقدر تدعو لها أعضاء.",
-                    "clan": "ترقية عائلتك الحالية إلى كلان."}[kind]
+                    "clan": "كلان تقدر تدعو له أعضاء، وتنضم له العائلات (بموافقتك)."}[kind]
             emb = discord.Embed(color=discord.Color.gold(), title=f"{KIND_EMOJI[kind]} {KIND_AR[kind]}",
                                 description=f"{desc}\nالسعر: **{money(PRICES[kind])}**\n\nتأكد من الشراء:")
             await reply(interaction, embed=emb, view=ConfirmBuyView(interaction.user.id, kind), ephemeral=True)
@@ -244,6 +224,64 @@ class InviteView(discord.ui.View):
                          embed=None, view=None, allowed_mentions=NO_PINGS)
 
 
+class JoinRequestView(discord.ui.View):
+    """طلب انضمام لكلان: عضو لحاله، أو عائلة كاملة. القرار لصاحب الكلان."""
+    def __init__(self, clan_id: int, owner_id: int, requester: discord.Member, family_id: Optional[int]):
+        super().__init__(timeout=INVITE_EXPIRE)
+        self.clan_id, self.owner_id, self.requester, self.family_id = clan_id, owner_id, requester, family_id
+        self.interaction: Optional[discord.Interaction] = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.owner_id:
+            await reply(interaction, "❌ القرار لصاحب الكلان فقط.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self):
+        if self.interaction:
+            try:
+                await self.interaction.edit_original_response(content="⌛ انتهى الطلب.", embed=None, view=None,
+                                                              allowed_mentions=NO_PINGS)
+            except discord.HTTPException:
+                pass
+
+    @discord.ui.button(label="قبول", style=discord.ButtonStyle.success, emoji="✅")
+    async def accept(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        guild, gid = interaction.guild, interaction.guild_id
+        clan = await db.get_asset_by_id(gid, self.clan_id)
+        role = guild.get_role(clan["role_id"]) if clan else None
+        if not clan or not role:
+            return await edit_reply(interaction, content="❌ الكلان ما عاد موجود.", embed=None, view=None)
+        ids = [self.requester.id]
+        if self.family_id:
+            fam = await db.get_asset_by_id(gid, self.family_id)
+            if not fam:
+                return await edit_reply(interaction, content="❌ العائلة ما عادت موجودة.", embed=None, view=None)
+            ids = [fam["owner_id"]] + await db.get_asset_members(gid, fam["id"])
+        joined = 0
+        for uid in dict.fromkeys(ids):
+            m = guild.get_member(uid)
+            if not m or m.bot or uid == clan["owner_id"]:
+                continue
+            if not await db.add_asset_member(gid, clan["id"], uid):
+                continue
+            try:
+                await m.add_roles(role, reason="انضمام لكلان")
+                joined += 1
+            except discord.HTTPException:
+                await db.remove_asset_member(gid, uid, clan["id"])
+        who = "عائلة " + self.requester.mention if self.family_id else self.requester.mention
+        await edit_reply(interaction, content=f"✅ تم قبول {who} في {role.mention}! انضم **{joined}** عضو 🎉",
+                         embed=None, view=None, allowed_mentions=NO_PINGS)
+
+    @discord.ui.button(label="رفض", style=discord.ButtonStyle.danger, emoji="✖️")
+    async def decline(self, interaction: discord.Interaction, button: discord.ui.Button):
+        self.stop()
+        await edit_reply(interaction, content=f"❌ تم رفض طلب {self.requester.mention}.", embed=None, view=None,
+                         allowed_mentions=NO_PINGS)
+
+
 # ═══════════════════════════ لوحة تحكم /role ═══════════════════════════
 def fmt_cost(cost: int) -> str:
     return "مجاني 🎁" if cost == 0 else money(cost)
@@ -252,29 +290,27 @@ def fmt_cost(cost: int) -> str:
 HELP_TEXT = (
     "**✏️ تعديل الاسم**\n"
     "يغيّر اسم الرتبة في السيرفر (من 1 إلى 32 حرف).\n\n"
-    "**⚡ الاختصارات**\n"
-    "تضيف **كلمة** ومعها **رد**، ولما أي شخص **يملك الرتبة** يكتب الكلمة في الشات، البوت يرد عليه بالرد. "
-    "غير أصحاب الرتبة ما يرد عليهم.\n"
+    "**⚡ الاختصار**\n"
+    "لكل رتبة **كلمة وحدة** ومعها عدة **ردود**. لما أي شخص **يملك الرتبة** يكتب الكلمة في الشات، "
+    "البوت يرد عليه بواحد من الردود **عشوائياً**. غير أصحاب الرتبة ما يرد عليهم.\n"
     "• **مثال:** الكلمة: `صباح` ← الرد: `صباح النور {user} ☀️`\n"
-    "   إذا كتب صاحب الرتبة «صباح» يرد البوت: «صباح النور @منشنه ☀️»\n"
-    f"• عدد الاختصارات: رتبة خاصة **{SHORTCUT_LIMITS['private']}** • عائلة **{SHORTCUT_LIMITS['family']}** • "
+    f"• عدد الردود: رتبة خاصة **{SHORTCUT_LIMITS['private']}** • عائلة **{SHORTCUT_LIMITS['family']}** • "
     f"كلان **{SHORTCUT_LIMITS['clan']}**\n"
     "• تقدر تستخدم في الرد: `{user}` منشن الكاتب • `{name}` اسمه • `{server}` اسم السيرفر\n"
-    "• الاختصار ما يتكرر عند شخص ثاني، ولا يبدأ بـ `Z.` أو `/`\n"
-    "• من زر **الاختصارات** تضيف اختصار جديد، أو تختار واحد من القائمة تعدله أو تحذفه\n\n"
+    "• الكلمة ما تتكرر عند شخص ثاني، ولا تبدأ بـ `Z.` أو `/`\n\n"
     f"**💰 التكلفة**\n"
-    f"أول تعديل مجاني، وكل تعديل بعده **{EDIT_COST:,}**. تغيير الاسم أو إضافة/تعديل اختصار يحسب تعديل. "
-    "حذف الاختصار وإدارة النواب **مجانية** وما تحسب.\n\n"
+    f"أول تعديل مجاني، وكل تعديل بعده **{EDIT_COST:,}**. تغيير الاسم أو الكلمة أو إضافة/تعديل رد يحسب تعديل. "
+    "حذف الرد وإدارة النواب **مجانية** وما تحسب.\n\n"
     "**🎖️ النواب** *(عائلة/كلان فقط)*\n"
     f"• حد أقصى **{MAX_DEPUTIES}** نواب، ولازم يكونون أعضاء أول (ادعهم بـ `/role`)\n"
     "• النائب يقدر يدعو أعضاء بـ `/role`\n"
     "• إذا العائلة/الكلان انحظرت دعوات (سبام) ينحظر النواب معها\n"
-    "• النائب ما يقدر يرقّي عائلته لكلان إلا إذا تخلى عن النيابة بـ `/role`\n"
-    "• لو طلعت من السيرفر، نوابك يكملون يدعون للعائلة\n\n"
+    "• لو طلعت من السيرفر، نوابك يكملون يدعون\n\n"
     "**📨 الأعضاء**\n"
-    "الدعوة بـ `/role`، والطرد بـ `/role` (للمالك فقط)، والعضو يطلع بنفسه بـ `/role`.\n\n"
+    "الدعوة والطرد من `/role` (الطرد للمالك فقط)، والعضو يطلع بنفسه من `/role`.\n\n"
     "**⚔️ الكلان**\n"
-    "ترقية للعائلة من `/store` (لازم تشتري العائلة أول)."
+    "كلان مستقل عن العائلة (تشتريه بدون ما تحتاج عائلة). العائلة تنضم كاملة لكلان، أو العضو يطلب الانضمام "
+    "لحاله، من `/role`، وصاحب الكلان يوافق أو يرفض."
 )
 
 
@@ -320,60 +356,95 @@ async def apply_edit(guild: discord.Guild, member: discord.Member, slot: str, na
     return True, _edit_done_msg(cost, "تم تحديث الاسم")
 
 
-async def apply_shortcut(guild: discord.Guild, member: discord.Member, slot: str,
-                         trigger: str, reply_text: str, shortcut_id: Optional[int] = None):
-    """إضافة اختصار جديد (shortcut_id=None) أو تعديل اختصار موجود. يحسب تعديل (أول مرة مجاني). يرجع (نجح؟, رسالة)."""
+async def apply_trigger(guild: discord.Guild, member: discord.Member, slot: str, trigger: str):
+    """تغيير كلمة الاختصار (تحسب تعديل). يرجع (نجح؟, رسالة)."""
     gid, uid = guild.id, member.id
     asset = await db.get_asset(gid, uid, slot)
     if not asset:
         return False, "❌ ما عاد عندك هذي الرتبة."
-
-    trigger, reply_text = trigger.strip(), reply_text.strip()
+    trigger = trigger.strip()
     if not (1 <= len(trigger) <= 25):
-        return False, "❌ الاختصار من 1 إلى 25 حرف."
+        return False, "❌ الكلمة من 1 إلى 25 حرف."
     if trigger.lower().startswith(("z.", "zc.", "/")):
-        return False, "❌ هذا الاختصار محجوز لأوامر البوت."
-    if not (1 <= len(reply_text) <= 500):
-        return False, "❌ الرد من 1 إلى 500 حرف."
-
-    limit = shortcut_limit(asset["kind"])
-    existing = await db.find_shortcut_by_trigger(gid, trigger)
-    if existing and existing["id"] != shortcut_id:
-        if existing["asset_id"] == asset["id"]:
-            return False, "❌ عندك اختصار بنفس الكلمة بالفعل."
-        return False, "❌ هذا الاختصار مستخدم عند شخص ثاني."
-
-    if shortcut_id is None:
-        if len(await db.get_asset_shortcuts(asset["id"])) >= limit:
-            return False, f"❌ وصلت الحد الأقصى **{limit}** اختصارات. احذف اختصار أول."
-    else:
-        cur = await db.get_asset_shortcut(gid, asset["id"], shortcut_id)
-        if not cur:
-            return False, "❌ هذا الاختصار انحذف."
-        if cur["trigger_text"] == trigger and cur["trigger_reply"] == reply_text:
-            return True, "ℹ️ ما تغيّر شي، وما انخصم عليك شي."
-
+        return False, "❌ هذي الكلمة محجوزة لأوامر البوت."
+    if trigger == (asset["trigger_text"] or ""):
+        return True, "ℹ️ ما تغيّر شي، وما انخصم عليك شي."
+    taken = await db.find_shortcut_by_trigger(gid, trigger)
+    if taken and taken["asset_id"] != asset["id"]:
+        return False, "❌ هذي الكلمة مستخدمة عند شخص ثاني."
     cost = await _charge_edit(gid, uid, asset)
     if cost is None:
         return False, f"❌ التعديل يكلف **{money(EDIT_COST)}** ورصيدك ما يكفي."
     try:
-        if shortcut_id is None:
-            st = await db.add_asset_shortcut(gid, asset["id"], trigger, reply_text, limit)
-        else:
-            st = await db.update_asset_shortcut(gid, asset["id"], shortcut_id, trigger, reply_text)
-        if st != "ok":
+        if await db.set_asset_trigger(gid, asset["id"], trigger) != "ok":
             if cost:
                 await _refund(gid, uid, cost)
-            return False, {"limit": f"❌ وصلت الحد الأقصى **{limit}** اختصارات.",
-                           "dup": "❌ هذا الاختصار مستخدم عند شخص ثاني.",
-                           "missing": "❌ هذا الاختصار انحذف."}.get(st, "❌ فشل الحفظ.")
+            return False, "❌ هذي الكلمة مستخدمة عند شخص ثاني."
         await db.bump_asset_edit(gid, asset["id"])
     except Exception as e:
         if cost:
             await _refund(gid, uid, cost)
         return False, f"❌ فشل التعديل{' وتم استرجاع فلوسك' if cost else ''}.\n`{e}`"
-    db.note(gid, "⚡ اختصار رتبة المتجر", f"العضو <@{uid}> {'أضاف' if shortcut_id is None else 'عدّل'} اختصار `{trigger}` ({KIND_AR[asset['kind']]})", uid)
-    return True, _edit_done_msg(cost, "تمت إضافة الاختصار" if shortcut_id is None else "تم تعديل الاختصار")
+    db.note(gid, "⚡ كلمة اختصار رتبة المتجر", f"العضو <@{uid}> غيّر كلمة اختصار {KIND_AR[asset['kind']]} إلى `{trigger}`", uid)
+    return True, _edit_done_msg(cost, "تم تغيير الكلمة")
+
+
+async def apply_reply(guild: discord.Guild, member: discord.Member, slot: str, reply_text: str,
+                      trigger: Optional[str] = None, shortcut_id: Optional[int] = None):
+    """إضافة رد (shortcut_id=None) أو تعديل رد موجود. لو الرتبة بدون كلمة لازم trigger. يرجع (نجح؟, رسالة)."""
+    gid, uid = guild.id, member.id
+    asset = await db.get_asset(gid, uid, slot)
+    if not asset:
+        return False, "❌ ما عاد عندك هذي الرتبة."
+    reply_text = reply_text.strip()
+    if not (1 <= len(reply_text) <= 500):
+        return False, "❌ الرد من 1 إلى 500 حرف."
+    limit = shortcut_limit(asset["kind"])
+    cur = None
+    if shortcut_id is None:
+        if len(await db.get_asset_shortcuts(asset["id"])) >= limit:
+            return False, f"❌ وصلت الحد الأقصى **{limit}** ردود. احذف رد أول."
+    else:
+        cur = await db.get_asset_shortcut(gid, asset["id"], shortcut_id)
+        if not cur:
+            return False, "❌ هذا الرد انحذف."
+        if cur["trigger_reply"] == reply_text:
+            return True, "ℹ️ ما تغيّر شي، وما انخصم عليك شي."
+
+    need_trigger = not (asset["trigger_text"] or "")
+    if need_trigger:   # أول رد: لازم كلمة. نتحقق منها قبل ما نخصم
+        trigger = (trigger or "").strip()
+        if not (1 <= len(trigger) <= 25) or trigger.lower().startswith(("z.", "zc.", "/")):
+            return False, "❌ الكلمة من 1 إلى 25 حرف ولا تبدأ بـ `Z.` أو `/`."
+        taken = await db.find_shortcut_by_trigger(gid, trigger)
+        if taken and taken["asset_id"] != asset["id"]:
+            return False, "❌ هذي الكلمة مستخدمة عند شخص ثاني."
+
+    cost = await _charge_edit(gid, uid, asset)
+    if cost is None:
+        return False, f"❌ التعديل يكلف **{money(EDIT_COST)}** ورصيدك ما يكفي."
+    try:
+        if need_trigger and await db.set_asset_trigger(gid, asset["id"], trigger) != "ok":
+            if cost:
+                await _refund(gid, uid, cost)
+            return False, "❌ هذي الكلمة مستخدمة عند شخص ثاني."
+        word = trigger if need_trigger else asset["trigger_text"]
+        if shortcut_id is None:
+            st = await db.add_asset_shortcut(gid, asset["id"], word, reply_text, limit)
+        else:
+            st = await db.update_asset_shortcut(gid, asset["id"], shortcut_id, word, reply_text)
+        if st != "ok":
+            if cost:
+                await _refund(gid, uid, cost)
+            return False, {"limit": f"❌ وصلت الحد الأقصى **{limit}** ردود.",
+                           "missing": "❌ هذا الرد انحذف."}.get(st, "❌ فشل الحفظ.")
+        await db.bump_asset_edit(gid, asset["id"])
+    except Exception as e:
+        if cost:
+            await _refund(gid, uid, cost)
+        return False, f"❌ فشل التعديل{' وتم استرجاع فلوسك' if cost else ''}.\n`{e}`"
+    db.note(gid, "⚡ رد اختصار رتبة المتجر", f"العضو <@{uid}> {'أضاف' if shortcut_id is None else 'عدّل'} رد اختصار ({KIND_AR[asset['kind']]})", uid)
+    return True, _edit_done_msg(cost, "تمت إضافة الرد" if shortcut_id is None else "تم تعديل الرد")
 
 
 class _PanelBase(discord.ui.View):
@@ -427,24 +498,40 @@ class NameModal(_PanelModal, title="تعديل اسم الرتبة"):
         await show_role_panel(interaction, self.slot, note=msg)
 
 
-class ShortcutModal(_PanelModal, title="اختصار"):
-    """إضافة اختصار جديد (shortcut=None) أو تعديل اختصار موجود."""
-    def __init__(self, slot: str, cost: int, shortcut=None):
+class TriggerModal(_PanelModal, title="كلمة الاختصار"):
+    def __init__(self, slot: str, current: str, cost: int):
         super().__init__()
-        self.slot, self.shortcut = slot, shortcut
-        self.title = f"{'تعديل اختصار' if shortcut else 'إضافة اختصار'} — {fmt_cost(cost)}"[:45]
+        self.slot = slot
+        self.title = f"كلمة الاختصار — {fmt_cost(cost)}"[:45]
         self.t_trigger = discord.ui.TextInput(label="الكلمة اللي يكتبونها (مثل: صباح)", max_length=25,
-                                              default=shortcut["trigger_text"] if shortcut else None)
+                                              default=current or None)
+        self.add_item(self.t_trigger)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        ok, msg = await apply_trigger(interaction.guild, interaction.user, self.slot, self.t_trigger.value)
+        if not ok:
+            return await reply(interaction, msg, ephemeral=True)
+        await show_shortcuts(interaction, self.slot, note=msg)
+
+
+class ReplyModal(_PanelModal, title="رد الاختصار"):
+    """إضافة رد جديد أو تعديل رد. لو الرتبة بدون كلمة يطلب الكلمة معه."""
+    def __init__(self, slot: str, cost: int, trigger: str, shortcut=None):
+        super().__init__()
+        self.slot, self.shortcut, self.has_trigger = slot, shortcut, bool(trigger)
+        self.title = f"{'تعديل رد' if shortcut else 'إضافة رد'} — {fmt_cost(cost)}"[:45]
+        if not trigger:
+            self.t_trigger = discord.ui.TextInput(label="الكلمة اللي يكتبونها (مثل: صباح)", max_length=25)
+            self.add_item(self.t_trigger)
         self.t_reply = discord.ui.TextInput(label="رد البوت (يدعم {user} {name} {server})",
                                             style=discord.TextStyle.paragraph, max_length=500,
                                             default=shortcut["trigger_reply"] if shortcut else None)
-        self.add_item(self.t_trigger)
         self.add_item(self.t_reply)
 
     async def on_submit(self, interaction: discord.Interaction):
-        ok, msg = await apply_shortcut(interaction.guild, interaction.user, self.slot,
-                                       self.t_trigger.value, self.t_reply.value,
-                                       shortcut_id=self.shortcut["id"] if self.shortcut else None)
+        ok, msg = await apply_reply(interaction.guild, interaction.user, self.slot, self.t_reply.value,
+                                    trigger=None if self.has_trigger else self.t_trigger.value,
+                                    shortcut_id=self.shortcut["id"] if self.shortcut else None)
         if not ok:
             return await reply(interaction, msg, ephemeral=True)
         await show_shortcuts(interaction, self.slot, note=msg)
@@ -463,63 +550,70 @@ async def show_shortcuts(interaction: discord.Interaction, slot: str, note: Opti
     items = await db.get_asset_shortcuts(asset["id"])
     limit = shortcut_limit(asset["kind"])
     cost = 0 if asset["edits_used"] == 0 else EDIT_COST
+    trigger = asset["trigger_text"] or ""
 
-    lines = [f"**{n}.** `{r['trigger_text'].replace('`', chr(39))}` ← {_short(r['trigger_reply'], 60)}"
-             for n, r in enumerate(items, 1)]
-    emb = discord.Embed(title=f"⚡ اختصارات {KIND_AR[asset['kind']]}", color=discord.Color.blurple(),
+    lines = [f"**{n}.** {_short(r['trigger_reply'], 70)}" for n, r in enumerate(items, 1)]
+    emb = discord.Embed(title=f"⚡ اختصار {KIND_AR[asset['kind']]}", color=discord.Color.blurple(),
                         description=(note + "\n\n" if note else "") +
-                                    ("\n".join(lines) if lines else "ما عندك اختصارات بعد. اضغط **إضافة** 👇"))
-    emb.add_field(name="📊 الاستخدام", value=f"**{len(items)}/{limit}**", inline=True)
+                                    (f"**الكلمة:** `{trigger.replace(chr(96), chr(39))}`\n\n" if trigger else "ما حددت كلمة بعد.\n\n") +
+                                    ("\n".join(lines) if lines else "ما عندك ردود بعد. اضغط **إضافة رد** 👇"))
+    emb.add_field(name="📊 الردود", value=f"**{len(items)}/{limit}**", inline=True)
     emb.add_field(name="💰 تكلفة الإضافة/التعديل القادم", value=fmt_cost(cost), inline=True)
-    emb.set_footer(text="الحذف مجاني • الاختصار يرد على أصحاب الرتبة بس")
+    emb.set_footer(text="البوت يختار رد عشوائي • الحذف مجاني • الاختصار يرد على أصحاب الرتبة بس")
 
     view = _PanelBase(uid, slot)
 
-    async def fresh_cost(i: discord.Interaction) -> Optional[int]:
+    async def fresh(i: discord.Interaction):
         a = await db.get_asset(i.guild_id, i.user.id, slot)
         if not a:
             await reply(i, "❌ ما عاد عندك هذي الرتبة.", ephemeral=True)
-            return None
-        return 0 if a["edits_used"] == 0 else EDIT_COST
+        return a
 
     async def add_cb(i: discord.Interaction):
-        c = await fresh_cost(i)
-        if c is None:
-            return
-        await i.response.send_modal(ShortcutModal(slot, c))
+        a = await fresh(i)
+        if a:
+            await i.response.send_modal(ReplyModal(slot, 0 if a["edits_used"] == 0 else EDIT_COST, a["trigger_text"] or ""))
+
+    async def word_cb(i: discord.Interaction):
+        a = await fresh(i)
+        if a:
+            await i.response.send_modal(TriggerModal(slot, a["trigger_text"] or "", 0 if a["edits_used"] == 0 else EDIT_COST))
 
     async def back(i: discord.Interaction):
         await show_role_panel(i, slot)
 
-    view.add_btn("إضافة", add_cb, discord.ButtonStyle.success, row=0, emoji="➕", disabled=(len(items) >= limit))
+    view.add_btn("إضافة رد", add_cb, discord.ButtonStyle.success, row=0, emoji="➕", disabled=(len(items) >= limit))
+    if trigger:
+        view.add_btn("تغيير الكلمة", word_cb, discord.ButtonStyle.primary, row=0, emoji="🔤")
     view.add_btn("رجوع", back, discord.ButtonStyle.secondary, row=0, emoji="⬅️")
 
     if items:
         def make_opts():
-            return [discord.SelectOption(label=_short(r["trigger_text"], 100), value=str(r["id"]),
-                                         description=_short(r["trigger_reply"], 100)) for r in items]
+            return [discord.SelectOption(label=f"رد {n}", value=str(r["id"]), description=_short(r["trigger_reply"], 100))
+                    for n, r in enumerate(items[:25], 1)]
 
-        edit_sel = discord.ui.Select(placeholder="✏️ اختر اختصار لتعديله", options=make_opts(), row=1)
+        edit_sel = discord.ui.Select(placeholder="✏️ اختر رد لتعديله", options=make_opts(), row=1)
 
         async def on_edit(i: discord.Interaction):
-            a = await db.get_asset(i.guild_id, i.user.id, slot)
+            a = await fresh(i)
             sc = await db.get_asset_shortcut(i.guild_id, a["id"], int(edit_sel.values[0])) if a else None
             if not sc:
-                return await show_shortcuts(i, slot, note="❌ هذا الاختصار ما عاد موجود.")
-            await i.response.send_modal(ShortcutModal(slot, 0 if a["edits_used"] == 0 else EDIT_COST, sc))
+                return await show_shortcuts(i, slot, note="❌ هذا الرد ما عاد موجود.")
+            await i.response.send_modal(ReplyModal(slot, 0 if a["edits_used"] == 0 else EDIT_COST,
+                                                   a["trigger_text"] or "", sc))
 
         edit_sel.callback = on_edit
         view.add_item(edit_sel)
 
-        del_sel = discord.ui.Select(placeholder="🗑️ اختر اختصار لحذفه (مجاني)", options=make_opts(), row=2)
+        del_sel = discord.ui.Select(placeholder="🗑️ اختر رد لحذفه (مجاني)", options=make_opts(), row=2)
 
         async def on_delete(i: discord.Interaction):
-            a = await db.get_asset(i.guild_id, i.user.id, slot)
+            a = await fresh(i)
             sc = await db.get_asset_shortcut(i.guild_id, a["id"], int(del_sel.values[0])) if a else None
             if not sc:
-                return await show_shortcuts(i, slot, note="❌ هذا الاختصار ما عاد موجود.")
+                return await show_shortcuts(i, slot, note="❌ هذا الرد ما عاد موجود.")
             await db.delete_asset_shortcut(i.guild_id, a["id"], sc["id"])
-            await show_shortcuts(i, slot, note=f"🗑️ تم حذف الاختصار `{sc['trigger_text'].replace('`', chr(39))}` (مجاني).")
+            await show_shortcuts(i, slot, note="🗑️ تم حذف الرد (مجاني).")
 
         del_sel.callback = on_delete
         view.add_item(del_sel)
@@ -535,7 +629,7 @@ async def show_role_panel(interaction: discord.Interaction, slot: str, note: Opt
     role = guild.get_role(asset["role_id"])
     if not role:
         return await edit_reply(interaction, content="❌ الرتبة انحذفت من السيرفر.", embed=None, view=None)
-    other = await db.get_asset(guild.id, member.id, "group" if slot == "private" else "private")
+    owned = [k for k in ("private", "family", "clan") if k != slot and await db.get_asset(guild.id, member.id, k)]
     cost = 0 if asset["edits_used"] == 0 else EDIT_COST
 
     emb = discord.Embed(title=f"{KIND_EMOJI[asset['kind']]} لوحة تحكم {KIND_AR[asset['kind']]}",
@@ -544,18 +638,18 @@ async def show_role_panel(interaction: discord.Interaction, slot: str, note: Opt
         emb.description = note
     emb.add_field(name="🏷️ الاسم", value=f"**{role.name}**\n{role.mention}", inline=True)
     scs = await db.get_asset_shortcuts(asset["id"])
-    sc = f"**{len(scs)}/{shortcut_limit(asset['kind'])}**"
-    if scs:
-        sc += "\n" + _short("، ".join(f"`{r['trigger_text'].replace(chr(96), chr(39))}`" for r in scs), 200)
-    emb.add_field(name="⚡ الاختصارات", value=sc, inline=True)
+    sc = f"ردود: **{len(scs)}/{shortcut_limit(asset['kind'])}**"
+    if asset["trigger_text"]:
+        sc = f"`{asset['trigger_text'].replace(chr(96), chr(39))}`\n" + sc
+    emb.add_field(name="⚡ الاختصار", value=sc, inline=True)
     emb.add_field(name="💰 تكلفة التعديل القادم", value=fmt_cost(cost), inline=True)
-    if slot == "group":
+    if slot != "private":
         deputies = await db.get_asset_deputies(asset["id"])
         members = await db.get_asset_members(guild.id, asset["id"])
         emb.add_field(name="👥 الأعضاء", value=f"**{len(members)}**", inline=True)
         emb.add_field(name=f"🎖️ النواب ({len(deputies)}/{MAX_DEPUTIES})",
                       value=" ".join(f"<@{d}>" for d in deputies) or "—", inline=True)
-    emb.add_field(name="📖 تلميح", value="✏️ الاسم • ⚡ الاختصارات ترد على أصحاب الرتبة بس • 🎖️ النواب يدعون معك.\n"
+    emb.add_field(name="📖 تلميح", value="✏️ الاسم • ⚡ الاختصار يرد على أصحاب الرتبة بس • 🎖️ النواب يدعون معك.\n"
                                         "اضغط **تعليمات** للشرح الكامل.", inline=False)
 
     view = _PanelBase(member.id, slot)
@@ -567,21 +661,22 @@ async def show_role_panel(interaction: discord.Interaction, slot: str, note: Opt
         await show_shortcuts(i, slot)
 
     async def open_deputies(i: discord.Interaction):
-        await show_deputies(i)
+        await show_deputies(i, slot)
 
     async def open_help(i: discord.Interaction):
         await show_help(i, slot)
 
-    async def switch(i: discord.Interaction):
-        await show_role_panel(i, "group" if slot == "private" else "private")
+    def switcher(target):
+        async def switch(i: discord.Interaction):
+            await show_role_panel(i, target)
+        return switch
 
     view.add_btn("تعديل الاسم", edit_name, discord.ButtonStyle.primary, row=0, emoji="✏️")
-    view.add_btn("الاختصارات", open_shortcuts, discord.ButtonStyle.primary, row=0, emoji="⚡")
-    view.add_btn("النواب", open_deputies, discord.ButtonStyle.success, row=0, emoji="🎖️", disabled=(slot != "group"))
+    view.add_btn("الاختصار", open_shortcuts, discord.ButtonStyle.primary, row=0, emoji="⚡")
+    view.add_btn("النواب", open_deputies, discord.ButtonStyle.success, row=0, emoji="🎖️", disabled=(slot == "private"))
     view.add_btn("تعليمات", open_help, discord.ButtonStyle.secondary, row=1, emoji="📖")
-    if other:
-        view.add_btn("لوحة العائلة/الكلان" if slot == "private" else "لوحة الرتبة الخاصة", switch,
-                     discord.ButtonStyle.secondary, row=1, emoji="🔀")
+    for k in owned:
+        view.add_btn(f"لوحة {KIND_AR[k]}", switcher(k), discord.ButtonStyle.secondary, row=1, emoji=KIND_EMOJI[k])
     await edit_reply(interaction, content=None, embed=emb, view=view)
 
 
@@ -596,9 +691,9 @@ async def show_help(interaction: discord.Interaction, slot: str):
     await edit_reply(interaction, content=None, embed=emb, view=view)
 
 
-async def show_deputies(interaction: discord.Interaction, note: Optional[str] = None):
+async def show_deputies(interaction: discord.Interaction, slot: str, note: Optional[str] = None):
     guild, uid = interaction.guild, interaction.user.id
-    asset = await db.get_asset(guild.id, uid, "group")
+    asset = await db.get_asset(guild.id, uid, slot)
     if not asset:
         return await edit_reply(interaction, content="❌ ما عندك عائلة/كلان.", embed=None, view=None)
     deputies = await db.get_asset_deputies(asset["id"])
@@ -608,18 +703,17 @@ async def show_deputies(interaction: discord.Interaction, note: Optional[str] = 
                         f"عيّن حتى **{MAX_DEPUTIES}** نواب يساعدونك في دعوة الأعضاء.\n"
                         "• النائب لازم يكون **عضو** في عائلتك/كلانك (ادعه بـ `/role` أول)\n"
                         "• يقدر يدعو أعضاء، وإذا انحظرت الدعوات ينحظر معك\n"
-                        "• ما يقدر يرقّي عائلته لكلان إلا إذا تخلى عن النيابة\n"
-                        "• التعيين والإزالة **مجانية**")
+                                        "• التعيين والإزالة **مجانية**")
     emb.add_field(name=f"النواب الحاليين ({len(deputies)}/{MAX_DEPUTIES})",
                   value=" ".join(f"<@{d}>" for d in deputies) or "—", inline=False)
 
-    view = _PanelBase(uid, "group")
+    view = _PanelBase(uid, slot)
 
     add_sel = discord.ui.UserSelect(placeholder="➕ اختر عضو لتعيينه نائب", min_values=1, max_values=1, row=0)
 
     async def on_add(i: discord.Interaction):
         m = add_sel.values[0]
-        a = await db.get_asset(i.guild_id, i.user.id, "group")
+        a = await db.get_asset(i.guild_id, i.user.id, slot)
         if not a:
             return await reply(i, "❌ ما عندك عائلة/كلان.", ephemeral=True)
         if m.bot or m.id == i.user.id:
@@ -632,7 +726,7 @@ async def show_deputies(interaction: discord.Interaction, note: Optional[str] = 
         if len(await db.get_asset_deputies(a["id"])) >= MAX_DEPUTIES:
             return await reply(i, f"❌ الحد الأقصى **{MAX_DEPUTIES}** نواب، أزل نائب أول.", ephemeral=True)
         await db.set_deputy(a["id"], m.id, True)
-        await show_deputies(i, note=f"🎖️ تم تعيين {m.mention} نائباً.")
+        await show_deputies(i, slot, note=f"🎖️ تم تعيين {m.mention} نائباً.")
 
     add_sel.callback = on_add
     view.add_item(add_sel)
@@ -646,17 +740,17 @@ async def show_deputies(interaction: discord.Interaction, note: Optional[str] = 
 
         async def on_remove(i: discord.Interaction):
             target = int(rem_sel.values[0])
-            a = await db.get_asset(i.guild_id, i.user.id, "group")
+            a = await db.get_asset(i.guild_id, i.user.id, slot)
             if not a:
                 return await reply(i, "❌ ما عندك عائلة/كلان.", ephemeral=True)
             await db.set_deputy(a["id"], target, False)
-            await show_deputies(i, note=f"➖ تمت إزالة <@{target}> من النيابة.")
+            await show_deputies(i, slot, note=f"➖ تمت إزالة <@{target}> من النيابة.")
 
         rem_sel.callback = on_remove
         view.add_item(rem_sel)
 
     async def back(i: discord.Interaction):
-        await show_role_panel(i, "group")
+        await show_role_panel(i, slot)
 
     view.add_btn("رجوع", back, discord.ButtonStyle.secondary, row=2, emoji="⬅️")
     await edit_reply(interaction, content=None, embed=emb, view=view)
@@ -701,18 +795,20 @@ class Shop(commands.Cog):
         self._invite_ban = {}      # (guild, asset) -> وقت انتهاء الحظر (على العائلة/الكلان كلها)
         self._pending = set()      # (asset_id, target_id) دعوات معلقة
         self._trig_cd = {}         # (guild, channel, trigger) -> آخر استخدام
+        self._join_times = {}      # (guild, user) -> آخر طلب انضمام
 
     # ───────────── متجر الرتب (من /store) ─────────────
     async def open_shop(self, interaction: discord.Interaction):
         eco = await db.get_economy_data(interaction.guild_id, interaction.user.id)
         emb = discord.Embed(title="🛒 متجر السيرفر", color=discord.Color.gold(),
-                            description=f"رصيدك: **{money(eco['credits'])}**\nاضغط على المنتج اللي تبيه 👇")
+                            description=f"رصيدك: **{money(eco['credits'])}**\nتقدر تملك الثلاثة بنفس الوقت (وحدة من كل نوع) 👇")
         emb.add_field(name=f"{KIND_EMOJI['private']} رتبة خاصة — {money(PRICES['private'])}",
-                      value=f"رتبة باسمك لك وحدك مع **{SHORTCUT_LIMITS['private']}** اختصارات. (وحدة لكل شخص)", inline=False)
+                      value=f"رتبة باسمك لك وحدك، واختصار بـ **{SHORTCUT_LIMITS['private']}** ردود.", inline=False)
         emb.add_field(name=f"{KIND_EMOJI['family']} عائلة — {money(PRICES['family'])}",
-                      value=f"رتبة عائلة تدعو لها أعضاء بـ `/role`، وتعيّن نائبين من `/role`، مع **{SHORTCUT_LIMITS['family']}** اختصارات. (وحدة لكل شخص)", inline=False)
+                      value=f"تدعو لها أعضاء وتعيّن نائبين، واختصار بـ **{SHORTCUT_LIMITS['family']}** ردود.", inline=False)
         emb.add_field(name=f"{KIND_EMOJI['clan']} كلان — {money(PRICES['clan'])}",
-                      value=f"ترقية لعائلتك (لازم تشتري العائلة أول) وترتفع اختصاراتك إلى **{SHORTCUT_LIMITS['clan']}**.", inline=False)
+                      value=f"كلان مستقل: تدعو له أعضاء، وتنضم له العائلات بموافقتك، واختصار بـ **{SHORTCUT_LIMITS['clan']}** ردود.",
+                      inline=False)
         emb.set_footer(text=f"تعديل الرتبة بـ /role: أول مرة مجاناً، بعدها {EDIT_COST:,} كل تعديل")
         await reply(interaction, embed=emb, view=ShopView(), ephemeral=True)
 
@@ -724,42 +820,108 @@ class Shop(commands.Cog):
             await interaction.response.defer(ephemeral=True)
         guild, uid = interaction.guild, interaction.user.id
         priv = await db.get_asset(guild.id, uid, "private")
-        grp = await db.get_asset(guild.id, uid, "group")
+        fam = await db.get_asset(guild.id, uid, "family")
+        clan = await db.get_asset(guild.id, uid, "clan")
+        owned_groups = [a for a in (fam, clan) if a]
         invitable = await db.get_invite_groups(guild.id, uid)
         member_of = await db.get_member_groups(guild.id, uid)
         deputy_of = await db.get_member_groups(guild.id, uid, deputy_only=True)
-        if not (priv or grp or invitable or member_of or deputy_of):
-            return await reply(interaction, "❌ ما عندك رتبة خاصة ولا عائلة. اشتريها من `/store`.", ephemeral=True)
 
         def names(rows):
-            return "، ".join(f"<@&{r['role_id']}>" for r in rows) or "—"
+            return "، ".join(f"<@&{r['role_id']}>" for r in rows if r) or "—"
 
         emb = discord.Embed(title="🎭 الرتب والعوائل والكلانات", color=discord.Color.blurple(), description=(
-            f"**رتبتك الخاصة:** {names([priv] if priv else [])}\n"
-            f"**عائلتك/كلانك:** {names([grp] if grp else [])}\n"
+            f"**رتبتك الخاصة:** {names([priv])}\n"
+            f"**عائلتك:** {names([fam])}\n"
+            f"**كلانك:** {names([clan])}\n"
             f"**عضو في:** {names(member_of)}\n"
             f"**نائب في:** {names(deputy_of)}"))
+        if not (priv or owned_groups):
+            emb.set_footer(text="تقدر تشتري رتبة أو عائلة أو كلان من /store")
         view = discord.ui.View(timeout=300)
 
-        def button(label, emoji, callback, style=discord.ButtonStyle.secondary):
-            b = discord.ui.Button(label=label, emoji=emoji, style=style)
+        def button(label, emoji, callback, style=discord.ButtonStyle.secondary, row=0):
+            b = discord.ui.Button(label=label, emoji=emoji, style=style, row=row)
             b.callback = callback
             view.add_item(b)
 
+        def panel(slot):
+            async def go(i):
+                await show_role_panel(i, slot)
+            return go
+
         if priv:
-            button("رتبتي الخاصة", "👑", lambda i: show_role_panel(i, "private"), discord.ButtonStyle.primary)
-        if grp:
-            button("إدارة عائلتي", "🏠", lambda i: show_role_panel(i, "group"), discord.ButtonStyle.primary)
+            button("رتبتي الخاصة", KIND_EMOJI["private"], panel("private"), discord.ButtonStyle.primary)
+        if fam:
+            button("لوحة عائلتي", KIND_EMOJI["family"], panel("family"), discord.ButtonStyle.primary)
+        if clan:
+            button("لوحة كلاني", KIND_EMOJI["clan"], panel("clan"), discord.ButtonStyle.primary)
         if invitable:
             button("دعوة عضو", "📨", lambda i: self.pick_then_member(i, invitable, self.do_invite),
-                   discord.ButtonStyle.success)
-        if grp:
-            button("طرد عضو", "👢", lambda i: self.pick_then_member(i, [grp], self.do_kick), discord.ButtonStyle.danger)
+                   discord.ButtonStyle.success, row=1)
+        if owned_groups:
+            button("طرد عضو", "👢", lambda i: self.pick_then_member(i, owned_groups, self.do_kick),
+                   discord.ButtonStyle.danger, row=1)
+        if fam:
+            button("ضم عائلتي لكلان", "🏠", lambda i: self.ask_clan(i, True), discord.ButtonStyle.success, row=2)
+        button("انضمام لكلان", "⚔️", lambda i: self.ask_clan(i, False), discord.ButtonStyle.success, row=2)
         if member_of:
-            button("خروج", "🚪", lambda i: self.pick_group_menu(i, member_of, self.do_leave), discord.ButtonStyle.danger)
+            button("خروج", "🚪", lambda i: self.pick_group_menu(i, member_of, self.do_leave), discord.ButtonStyle.danger, row=3)
         if deputy_of:
-            button("ترك النيابة", "🙋", lambda i: self.pick_group_menu(i, deputy_of, self.do_resign))
+            button("ترك النيابة", "🙋", lambda i: self.pick_group_menu(i, deputy_of, self.do_resign), row=3)
         await reply(interaction, embed=emb, view=view, ephemeral=True)
+
+    async def ask_clan(self, interaction: discord.Interaction, as_family: bool):
+        sel = discord.ui.RoleSelect(placeholder="اختر رتبة الكلان")
+
+        async def chosen(i):
+            await self.request_join(i, sel.values[0], as_family)
+
+        sel.callback = chosen
+        view = discord.ui.View(timeout=180)
+        view.add_item(sel)
+        await reply(interaction, "اختر رتبة الكلان اللي تبي تنضم له:" if not as_family
+                    else "اختر رتبة الكلان اللي تبي تنضم له **عائلتك كاملة**:", view=view, ephemeral=True)
+
+    async def request_join(self, interaction: discord.Interaction, role: discord.Role, as_family: bool):
+        gid, uid, now = interaction.guild_id, interaction.user.id, time.time()
+        clan = await db.get_asset_by_role(gid, role.id)
+        if not clan or clan["kind"] != "clan":
+            return await reply(interaction, "❌ هذي الرتبة مو كلان.", ephemeral=True)
+        owner = interaction.guild.get_member(clan["owner_id"])
+        if not owner:
+            return await reply(interaction, "❌ صاحب الكلان مو في السيرفر.", ephemeral=True)
+        fam = None
+        if as_family:
+            fam = await db.get_asset(gid, uid, "family")
+            if not fam:
+                return await reply(interaction, "❌ ما عندك عائلة.", ephemeral=True)
+        if uid == clan["owner_id"]:
+            return await reply(interaction, "❌ أنت صاحب هذا الكلان.", ephemeral=True)
+        if not as_family and await db.get_membership(clan["id"], uid):
+            return await reply(interaction, "❌ أنت بالفعل عضو في هذا الكلان.", ephemeral=True)
+        if as_family:
+            people = [fam["owner_id"]] + await db.get_asset_members(gid, fam["id"])
+            fresh = [p for p in dict.fromkeys(people) if p != clan["owner_id"] and not await db.get_membership(clan["id"], p)]
+            if not fresh:
+                return await reply(interaction, "❌ كل أعضاء عائلتك بالفعل في هذا الكلان.", ephemeral=True)
+        if now - self._join_times.get((gid, uid), 0) < JOIN_COOLDOWN:
+            return await reply(interaction, "⏳ انتظر شوي قبل طلب ثاني.", ephemeral=True)
+        if (clan["id"], uid) in self._pending:
+            return await reply(interaction, "⏳ طلبك لهذا الكلان معلق بالفعل.", ephemeral=True)
+        self._join_times[(gid, uid)] = now
+
+        view = JoinRequestView(clan["id"], owner.id, interaction.user, fam["id"] if fam else None)
+        self._pending.add((clan["id"], uid))
+        what = (f"عائلة {interaction.user.mention} (**{len(fresh)}** عضو)" if fam else interaction.user.mention)
+        emb = discord.Embed(color=discord.Color.green(), title=f"{KIND_EMOJI['clan']} طلب انضمام إلى {role.name}",
+                            description=f"{what} يطلب الانضمام إلى {role.mention}\n"
+                                        f"{owner.mention} عندك **5 دقائق** للقبول أو الرفض.")
+        await reply(interaction, content=owner.mention, embed=emb, view=view,
+                    allowed_mentions=discord.AllowedMentions(users=[owner]))
+        view.interaction = interaction
+        await view.wait()
+        self._pending.discard((clan["id"], uid))
 
     async def pick_group_menu(self, interaction, rows, action):
         """يختار العائلة/الكلان (لو أكثر من وحدة) ثم ينفذ."""
@@ -872,17 +1034,16 @@ class Shop(commands.Cog):
         if not asset:
             return
         await db.set_deputy(asset["id"], interaction.user.id, False)
-        await reply(interaction, "✅ تخليت عن النيابة، وتقدر ترقّي عائلتك لكلان الحين إذا ما عندك نيابة ثانية.",
-                    ephemeral=True)
+        await reply(interaction, "✅ تخليت عن النيابة.", ephemeral=True)
 
 
     async def do_kick(self, interaction: discord.Interaction, member: discord.Member, group: Optional[str] = None):
         gid = interaction.guild_id
-        asset = await db.get_asset(gid, interaction.user.id, "group")
-        if not asset:
-            return await reply(interaction, "❌ ما عندك عائلة/كلان.", ephemeral=True)
+        asset = await db.get_asset_by_id(gid, int(group)) if group and group.isdigit() else None
+        if not asset or asset["owner_id"] != interaction.user.id or asset["kind"] == "private":
+            return await reply(interaction, "❌ الطرد لمالك العائلة/الكلان فقط.", ephemeral=True)
         if not await db.get_membership(asset["id"], member.id):
-            return await reply(interaction, "❌ هذا العضو مو في عائلتك.", ephemeral=True)
+            return await reply(interaction, "❌ هذا العضو مو في عائلتك/كلانك.", ephemeral=True)
         await db.remove_asset_member(gid, member.id, asset["id"])
         role = interaction.guild.get_role(asset["role_id"])
         if role:
@@ -901,7 +1062,8 @@ class Shop(commands.Cog):
         hit = triggers.get(message.content.strip().lower())
         if not hit:
             return
-        reply_text, _, role_id = hit
+        replies, _, role_id = hit
+        reply_text = random.choice(replies)
         # الاختصار لأصحاب الرتبة فقط (المالك + أعضاء العائلة/الكلان)
         if not any(r.id == role_id for r in getattr(message.author, "roles", [])):
             return

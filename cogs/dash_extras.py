@@ -1,4 +1,11 @@
 """أقسام الداشبورد: السبام/الرايد/العقوبات، الرومات المؤقتة، الاقتراحات والتذاكر."""
+import base64
+import asyncio
+import io
+import re
+from urllib.parse import urlparse
+
+import aiohttp
 import discord
 
 from database import db, reply
@@ -219,6 +226,141 @@ async def open_community(interaction: discord.Interaction, back):
     view.add_btn("مدة الإغلاق التلقائي", autoclose, row=1)
     view.add_back(back, row=2)
     await show(interaction, emb, view)
+
+
+SMALL_IMAGE = 2 * 1024 * 1024     # صورة عادية أقل من هذا: نرفعها مع كل فاصل
+CDN_HOSTS = ("cdn.discordapp.com", "media.discordapp.net")
+URL = re.compile(r"https?://\S+")
+
+
+async def download(url: str, limit: int):
+    """ينزّل ملف من رابط. يرجع (bytes, content_type)."""
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as http:
+            async with http.get(url) as r:
+                if r.status != 200:
+                    raise ValueError("ما قدرت أحمّل الرابط.")
+                if r.content_length and r.content_length > limit:
+                    raise ValueError("الملف أكبر من حد الرفع في السيرفر.")
+                data = await r.content.read(limit + 1)
+                if len(data) > limit:
+                    raise ValueError("الملف أكبر من حد الرفع في السيرفر.")
+                return data, (r.content_type or "")
+    except aiohttp.ClientError:
+        raise ValueError("ما قدرت أحمّل الرابط.")
+
+
+async def make_record(channel, guild, attachment=None, url=None) -> dict:
+    """يجهز الفاصل: صورة صغيرة تنحفظ، وغيرها (فيديو، gif، صورة كبيرة) نرفعه مرة وحدة وننسخ رابطه."""
+    limit = guild.filesize_limit
+    if attachment:
+        ctype, name, size = attachment.content_type or "", attachment.filename, attachment.size
+        if size > limit:
+            raise ValueError(f"الملف أكبر من حد الرفع في السيرفر ({limit // 1048576}MB).")
+        data = await attachment.read()
+    else:
+        host = (urlparse(url).hostname or "").lower()
+        if host not in CDN_HOSTS:
+            return {"type": "link", "url": url}      # رابط خارجي: ننرسله كما هو ويتحول لإيمبود
+        data, ctype = await download(url, limit)
+        name = (urlparse(url).path.rsplit("/", 1)[-1] or "separator")[:80]
+    if not ctype.startswith(("image/", "video/")):
+        raise ValueError("لازم صورة أو فيديو أو gif.")
+    if ctype.startswith("image/") and ctype != "image/gif" and len(data) <= SMALL_IMAGE:
+        return {"type": "bytes", "data": base64.b64encode(data).decode(), "name": name}
+    stored = await channel.send("📎 ملف الفاصل — لا تحذف هذي الرسالة.", file=discord.File(io.BytesIO(data), filename=name))
+    return {"type": "msg", "channel": channel.id, "message": stored.id, "name": name}
+
+
+async def open_separator(interaction: discord.Interaction, back):
+    guild = interaction.guild
+    cfg = await db.kv_get(guild.id, "separator", default={})
+    img = await db.kv_get(guild.id, "separator_img")
+    channels = [guild.get_channel(c) for c in cfg.get("channels", [])]
+    emb = discord.Embed(title="➖ الفاصل", color=discord.Color.blurple(), description=(
+        "صورة ينرسلها البوت بعد الرسائل في الرومات اللي تحددها.\n"
+        "إذا انكتبت عدة رسائل ورا بعض، ينرسل فاصل واحد بعدها (ينتظر ثانيتين).\n\n"
+        f"**الحالة:** {onoff(cfg.get('enabled'))}\n"
+        f"**الملف:** {_kind_label(img)}\n"
+        f"**حذف الفاصل السابق:** {onoff(cfg.get('delete_previous'))}\n"
+        f"**الرومات:** {' '.join(c.mention for c in channels if c) or '—'}"))
+    emb.set_footer(text="البوت يحتاج إرسال الرسائل وإرفاق الملفات في الرومات")
+    view = NavView()
+    sel = discord.ui.ChannelSelect(placeholder="📍 اختر الرومات", channel_types=[discord.ChannelType.text],
+                                   min_values=0, max_values=25, row=0,
+                                   default_values=[c for c in channels if c])
+
+    async def again(i):
+        await open_separator(i, back)
+
+    async def chosen(i):
+        await _update(guild.id, "separator", channels=[c.id for c in sel.values])
+        await again(i)
+
+    async def toggle(i):
+        if not img and not cfg.get("enabled"):
+            return await reply(i, "❌ حدد الصورة أول.", ephemeral=True)
+        await _update(guild.id, "separator", enabled=not cfg.get("enabled"))
+        await again(i)
+
+    async def toggle_delete(i):
+        await _update(guild.id, "separator", delete_previous=not cfg.get("delete_previous"))
+        await again(i)
+
+    async def set_image(i):
+        if not i.response.is_done():
+            await i.response.defer()
+        await i.followup.send("📸 ارسل صورة أو فيديو أو gif هنا في الشات (مرفق أو رابط). عندك دقيقة ونص.\n"
+                              "الملفات الكبيرة والفيديوهات والـ gif ينرفعون مرة وحدة في هذا الروم وينرسل رابطهم كإيمبود، "
+                              "فلا تحذف رسالة الملف.", ephemeral=True)
+        try:
+            msg = await i.client.wait_for(
+                "message", timeout=90,
+                check=lambda m: m.author.id == i.user.id and m.channel.id == i.channel_id and (m.attachments or URL.search(m.content)))
+        except asyncio.TimeoutError:
+            return await i.followup.send("⌛ انتهى الوقت.", ephemeral=True)
+        try:
+            async with i.channel.typing():
+                rec = await make_record(i.channel, guild, attachment=msg.attachments[0] if msg.attachments else None,
+                                        url=None if msg.attachments else URL.search(msg.content)[0])
+        except ValueError as e:
+            return await i.followup.send(f"❌ {e}", ephemeral=True)
+        except discord.HTTPException as e:
+            return await i.followup.send(f"❌ ما قدرت أرفع الملف: `{e}`", ephemeral=True)
+        finally:
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
+        await db.kv_set(guild.id, "separator_img", "", rec)
+        await again(i)
+
+    async def preview(i):
+        file, text = await i.client.get_cog("Separator").payload(i.guild)
+        if not (file or text):
+            return await reply(i, "❌ ما حددت ملف.", ephemeral=True)
+        await i.response.send_message(text, file=file, ephemeral=True) if file else await i.response.send_message(text, ephemeral=True)
+
+    async def clear_image(i):
+        await db.kv_del(guild.id, "separator_img", "")
+        await _update(guild.id, "separator", enabled=False)
+        await again(i)
+
+    sel.callback = chosen
+    view.add_item(sel)
+    view.add_btn("تعيين الصورة", set_image, discord.ButtonStyle.primary, row=1, emoji="🖼️")
+    view.add_btn("معاينة", preview, row=1, emoji="👁️", disabled=not img)
+    view.add_btn("تشغيل/إيقاف", toggle, discord.ButtonStyle.success, row=1, emoji="🔘")
+    view.add_btn("حذف الفاصل السابق", toggle_delete, row=2, emoji="🧹")
+    view.add_btn("مسح الصورة", clear_image, discord.ButtonStyle.danger, row=2, emoji="🗑️", disabled=not img)
+    view.add_back(back, row=3)
+    await show(interaction, emb, view)
+
+
+def _kind_label(rec) -> str:
+    if not rec:
+        return "❌ ما حددت"
+    return {"bytes": "✅ صورة", "msg": "✅ ملف مرفوع (يُرسل كرابط)", "link": "✅ رابط"}.get(rec.get("type", "bytes"), "✅ محدد")
 
 
 async def setup(bot):

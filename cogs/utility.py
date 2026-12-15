@@ -54,17 +54,5 @@ class Utility(commands.Cog):
         latency = round(self.bot.latency * 1000)
         await reply(interaction, f"🏓 Pong! سرعة استجابة البوت: `{latency}ms`")
 
-    @app_commands.command(name="bot", description="عرض معلومات وإحصائيات البوت")
-    async def botinfo(self, interaction: discord.Interaction):
-        embed = discord.Embed(
-            title="🤖 معلومات البوت", 
-            description="بوت متكامل ومخصص بأسلوب راقي مع لوحة تحكم داخلية كاملة.", 
-            color=discord.Color.gold()
-        )
-        embed.add_field(name="السيرفرات المتصلة", value=f"`{len(self.bot.guilds)}`", inline=True)
-        embed.add_field(name="مكتبة التشغيل", value="ما اتوقع انك مهتم", inline=True)
-        embed.add_field(name="نظام التلفيل", value="كتابي + صوتي مفعل", inline=True)
-        await reply(interaction, embed=embed)
-
 async def setup(bot):
     await bot.add_cog(Utility(bot))
