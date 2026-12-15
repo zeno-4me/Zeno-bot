@@ -1434,6 +1434,17 @@ class Database:
     async def kv_items(self, kind: str) -> list:
         return [(g, k, copy.deepcopy(v)) for (g, t, k), v in list((await self.kv_load()).items()) if t == kind]
 
+    async def get_separator(self, guild_id: int) -> dict:
+        """{enabled, delete_previous, channels: {روم: ملف}}. يحول النسخة القديمة (صورة وحدة لكل الرومات)."""
+        cfg = await self.kv_get(guild_id, "separator", default={})
+        if isinstance(cfg.get("channels", {}), list):
+            old = await self.kv_get(guild_id, "separator_img")
+            cfg["channels"] = {str(c): old for c in cfg["channels"]} if old else {}
+            await self.kv_del(guild_id, "separator_img")
+            await self.kv_set(guild_id, "separator", "", cfg)
+        cfg.setdefault("channels", {})
+        return cfg
+
     async def open_tickets(self):
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
