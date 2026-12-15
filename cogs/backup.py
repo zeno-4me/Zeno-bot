@@ -19,7 +19,7 @@ from database import db
 TABLES = ["guild_settings", "shortcuts", "level_rewards", "auto_responses", "custom_aliases",
           "button_roles", "panels", "cosmetic_titles", "zeno_kv"]
 SERIAL = {"shortcuts", "panels", "cosmetic_titles"}
-KV_KINDS = ("protect", "community", "tempvoice", "separator", "separator_img")
+KV_KINDS = ("protect", "community", "tempvoice", "separator")
 
 
 def overwrites_data(channel):

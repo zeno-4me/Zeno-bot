@@ -228,7 +228,7 @@ async def open_community(interaction: discord.Interaction, back):
     await show(interaction, emb, view)
 
 
-SMALL_IMAGE = 2 * 1024 * 1024     # صورة عادية أقل من هذا: نرفعها مع كل فاصل
+SMALL_IMAGE = 512 * 1024          # صورة عادية أصغر من هذا: تنحفظ وننرسلها مع كل فاصل، وغيرها نرسله كرابط
 CDN_HOSTS = ("cdn.discordapp.com", "media.discordapp.net")
 URL = re.compile(r"https?://\S+")
 
@@ -274,45 +274,32 @@ async def make_record(channel, guild, attachment=None, url=None) -> dict:
 
 async def open_separator(interaction: discord.Interaction, back):
     guild = interaction.guild
-    cfg = await db.kv_get(guild.id, "separator", default={})
-    img = await db.kv_get(guild.id, "separator_img")
-    channels = [guild.get_channel(c) for c in cfg.get("channels", [])]
+    cfg = await db.get_separator(guild.id)
+    items = [(guild.get_channel(int(c)), rec) for c, rec in cfg["channels"].items()]
+    items = [(c, r) for c, r in items if c]
     emb = discord.Embed(title="➖ الفاصل", color=discord.Color.blurple(), description=(
-        "صورة ينرسلها البوت بعد الرسائل في الرومات اللي تحددها.\n"
-        "إذا انكتبت عدة رسائل ورا بعض، ينرسل فاصل واحد بعدها (ينتظر ثانيتين).\n\n"
-        f"**الحالة:** {onoff(cfg.get('enabled'))}\n"
-        f"**الملف:** {_kind_label(img)}\n"
-        f"**حذف الفاصل السابق:** {onoff(cfg.get('delete_previous'))}\n"
-        f"**الرومات:** {' '.join(c.mention for c in channels if c) or '—'}"))
+        "لكل روم صورته (أو فيديو أو gif) ينرسلها البوت بعد الرسائل فيه.\n"
+        "إذا انكتبت عدة رسائل ورا بعض ينرسل فاصل واحد بعدها (ينتظر ثانيتين).\n\n"
+        f"**الحالة:** {onoff(cfg.get('enabled'))} • **حذف الفاصل السابق:** {onoff(cfg.get('delete_previous'))}\n\n"
+        + ("\n".join(f"{c.mention} — {_kind_label(r)}" for c, r in items) or "ما حددت أي روم بعد.")))
     emb.set_footer(text="البوت يحتاج إرسال الرسائل وإرفاق الملفات في الرومات")
     view = NavView()
-    sel = discord.ui.ChannelSelect(placeholder="📍 اختر الرومات", channel_types=[discord.ChannelType.text],
-                                   min_values=0, max_values=25, row=0,
-                                   default_values=[c for c in channels if c])
+    pick = discord.ui.ChannelSelect(placeholder="➕ اختر روم (أو أكثر) لتعيين صورة لها",
+                                    channel_types=[discord.ChannelType.text], min_values=1, max_values=10, row=0)
 
     async def again(i):
         await open_separator(i, back)
 
-    async def chosen(i):
-        await _update(guild.id, "separator", channels=[c.id for c in sel.values])
-        await again(i)
-
-    async def toggle(i):
-        if not img and not cfg.get("enabled"):
-            return await reply(i, "❌ حدد الصورة أول.", ephemeral=True)
-        await _update(guild.id, "separator", enabled=not cfg.get("enabled"))
-        await again(i)
-
-    async def toggle_delete(i):
-        await _update(guild.id, "separator", delete_previous=not cfg.get("delete_previous"))
-        await again(i)
-
     async def set_image(i):
+        targets = pick.values
+        if len(cfg["channels"]) + len([t for t in targets if str(t.id) not in cfg["channels"]]) > 25:
+            return await reply(i, "❌ الحد الأقصى 25 روم.", ephemeral=True)
         if not i.response.is_done():
             await i.response.defer()
-        await i.followup.send("📸 ارسل صورة أو فيديو أو gif هنا في الشات (مرفق أو رابط). عندك دقيقة ونص.\n"
+        names = " ".join(t.mention for t in targets)
+        await i.followup.send(f"📸 ارسل صورة أو فيديو أو gif هنا في الشات (مرفق أو رابط) وتنحط لـ {names}. عندك دقيقة ونص.\n"
                               "الملفات الكبيرة والفيديوهات والـ gif ينرفعون مرة وحدة في هذا الروم وينرسل رابطهم كإيمبود، "
-                              "فلا تحذف رسالة الملف.", ephemeral=True)
+                              "فلا تحذف رسالة الملف.", ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         try:
             msg = await i.client.wait_for(
                 "message", timeout=90,
@@ -332,27 +319,49 @@ async def open_separator(interaction: discord.Interaction, back):
                 await msg.delete()
             except discord.HTTPException:
                 pass
-        await db.kv_set(guild.id, "separator_img", "", rec)
+        fresh = await db.get_separator(guild.id)
+        for t in targets:
+            fresh["channels"][str(t.id)] = rec
+        await db.kv_set(guild.id, "separator", "", fresh)
         await again(i)
 
-    async def preview(i):
-        file, text = await i.client.get_cog("Separator").payload(i.guild)
-        if not (file or text):
-            return await reply(i, "❌ ما حددت ملف.", ephemeral=True)
-        await i.response.send_message(text, file=file, ephemeral=True) if file else await i.response.send_message(text, ephemeral=True)
-
-    async def clear_image(i):
-        await db.kv_del(guild.id, "separator_img", "")
-        await _update(guild.id, "separator", enabled=False)
+    async def toggle(i):
+        if not cfg["channels"] and not cfg.get("enabled"):
+            return await reply(i, "❌ حدد صورة لروم واحد على الأقل أول.", ephemeral=True)
+        await _update(guild.id, "separator", enabled=not cfg.get("enabled"))
         await again(i)
 
-    sel.callback = chosen
-    view.add_item(sel)
-    view.add_btn("تعيين الصورة", set_image, discord.ButtonStyle.primary, row=1, emoji="🖼️")
-    view.add_btn("معاينة", preview, row=1, emoji="👁️", disabled=not img)
-    view.add_btn("تشغيل/إيقاف", toggle, discord.ButtonStyle.success, row=1, emoji="🔘")
-    view.add_btn("حذف الفاصل السابق", toggle_delete, row=2, emoji="🧹")
-    view.add_btn("مسح الصورة", clear_image, discord.ButtonStyle.danger, row=2, emoji="🗑️", disabled=not img)
+    async def toggle_delete(i):
+        await _update(guild.id, "separator", delete_previous=not cfg.get("delete_previous"))
+        await again(i)
+
+    pick.callback = set_image
+    view.add_item(pick)
+    if items:
+        options = [discord.SelectOption(label=f"#{c.name}"[:100], value=str(c.id)) for c, _ in items[:25]]
+        look = discord.ui.Select(placeholder="👁️ معاينة فاصل روم", options=options, row=1)
+        drop = discord.ui.Select(placeholder="🗑️ إزالة فاصل روم", options=options, row=2)
+
+        async def preview(i):
+            file, text = await i.client.get_cog("Separator").payload(guild, int(look.values[0]), cfg)
+            if not (file or text):
+                return await reply(i, "❌ ما لقيت الملف.", ephemeral=True)
+            if file:
+                await i.response.send_message(file=file, ephemeral=True)
+            else:
+                await i.response.send_message(text, ephemeral=True)
+
+        async def remove(i):
+            fresh = await db.get_separator(guild.id)
+            fresh["channels"].pop(drop.values[0], None)
+            await db.kv_set(guild.id, "separator", "", fresh)
+            await again(i)
+
+        look.callback, drop.callback = preview, remove
+        view.add_item(look)
+        view.add_item(drop)
+    view.add_btn("تشغيل/إيقاف", toggle, discord.ButtonStyle.success, row=3, emoji="🔘")
+    view.add_btn("حذف الفاصل السابق", toggle_delete, row=3, emoji="🧹")
     view.add_back(back, row=3)
     await show(interaction, emb, view)
 
