@@ -723,7 +723,11 @@ class Database:
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS games_config TEXT DEFAULT '{}';",
                 "ALTER TABLE guild_settings ADD COLUMN IF NOT EXISTS events_config TEXT DEFAULT '{}';",
                 "CREATE INDEX IF NOT EXISTS idx_shortcuts_guild ON shortcuts (guild_id);",
-                "CREATE UNIQUE INDEX IF NOT EXISTS uq_shop_shortcuts ON shop_shortcuts (guild_id, lower(trigger_text));",
+                "UPDATE shop_assets SET slot = kind WHERE slot = 'group';",
+                "DROP INDEX IF EXISTS uq_shop_shortcuts;",
+                "UPDATE shop_assets a SET trigger_text = (SELECT s.trigger_text FROM shop_shortcuts s WHERE s.asset_id = a.id ORDER BY s.id LIMIT 1) "
+                "WHERE COALESCE(a.trigger_text, '') = '' AND EXISTS (SELECT 1 FROM shop_shortcuts s WHERE s.asset_id = a.id);",
+                "UPDATE shop_shortcuts s SET trigger_text = a.trigger_text FROM shop_assets a WHERE a.id = s.asset_id AND s.trigger_text <> a.trigger_text;",
                 "CREATE INDEX IF NOT EXISTS idx_shop_shortcuts_asset ON shop_shortcuts (asset_id);",
                 "ALTER TABLE economy ADD COLUMN IF NOT EXISTS game_points BIGINT DEFAULT 0;",
                 "CREATE TABLE IF NOT EXISTS game_events (guild_id BIGINT PRIMARY KEY, active INT DEFAULT 0);",
@@ -1905,7 +1909,7 @@ class Database:
                 guild_id, user_id, value)
 
     async def get_asset(self, guild_id: int, owner_id: int, slot: str):
-        """slot: private | group (العائلة أو الكلان)"""
+        """slot: private | family | clan (كل نوع مستقل)"""
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             return await conn.fetchrow(
@@ -1922,7 +1926,7 @@ class Database:
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             return await conn.fetch(
-                "SELECT a.* FROM shop_assets a WHERE a.guild_id = $1 AND a.slot = 'group' AND "
+                "SELECT a.* FROM shop_assets a WHERE a.guild_id = $1 AND a.slot IN ('family', 'clan') AND "
                 "(a.owner_id = $2 OR EXISTS (SELECT 1 FROM shop_members m "
                 "WHERE m.asset_id = a.id AND m.user_id = $2 AND m.deputy = 1)) ORDER BY a.id",
                 guild_id, user_id)
@@ -2031,43 +2035,57 @@ class Database:
                 "SELECT * FROM shop_shortcuts WHERE id = $1 AND guild_id = $2 AND asset_id = $3",
                 sc_id, guild_id, asset_id)
 
+    async def get_asset_by_role(self, guild_id: int, role_id: int):
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            return await conn.fetchrow("SELECT * FROM shop_assets WHERE guild_id = $1 AND role_id = $2", guild_id, role_id)
+
     async def find_shortcut_by_trigger(self, guild_id: int, trigger: str):
-        """الصف اللي ماخذ هذا الاختصار بالسيرفر (للتأكد ما يتكرر)."""
+        """الرتبة اللي ماخذة هذي الكلمة بالسيرفر (للتأكد ما تتكرر). يرجع صف فيه asset_id."""
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             return await conn.fetchrow(
-                "SELECT * FROM shop_shortcuts WHERE guild_id = $1 AND lower(trigger_text) = $2",
+                "SELECT id AS asset_id FROM shop_assets WHERE guild_id = $1 AND lower(trigger_text) = $2",
                 guild_id, trigger.lower())
 
-    async def add_asset_shortcut(self, guild_id: int, asset_id: int, trigger: str, reply_text: str, limit: int):
-        """يضيف اختصار. يرجع \"ok\" أو \"limit\" (وصل الحد) أو \"dup\" (مستخدم)."""
+    async def set_asset_trigger(self, guild_id: int, asset_id: int, trigger: str) -> str:
+        """يغير كلمة الاختصار (واحدة لكل رتبة) وتنطبق على كل ردودها. يرجع ok أو dup."""
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
-            try:
-                async with conn.transaction():
-                    await conn.execute("SELECT pg_advisory_xact_lock($1)", asset_id)
-                    n = await conn.fetchval("SELECT count(*) FROM shop_shortcuts WHERE asset_id = $1", asset_id)
-                    if n >= limit:
-                        return "limit"
-                    await conn.execute(
-                        "INSERT INTO shop_shortcuts (guild_id, asset_id, trigger_text, trigger_reply, created_at) "
-                        "VALUES ($1, $2, $3, $4, $5)", guild_id, asset_id, trigger, reply_text, time.time())
-            except asyncpg.UniqueViolationError:
-                return "dup"
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock($1)", guild_id)
+                taken = await conn.fetchval(
+                    "SELECT 1 FROM shop_assets WHERE guild_id = $1 AND lower(trigger_text) = $2 AND id <> $3",
+                    guild_id, trigger.lower(), asset_id)
+                if taken:
+                    return "dup"
+                await conn.execute("UPDATE shop_assets SET trigger_text = $1 WHERE id = $2", trigger, asset_id)
+                await conn.execute("UPDATE shop_shortcuts SET trigger_text = $1 WHERE asset_id = $2", trigger, asset_id)
+        self._trigger_cache.pop(guild_id, None)
+        return "ok"
+
+    async def add_asset_shortcut(self, guild_id: int, asset_id: int, trigger: str, reply_text: str, limit: int):
+        """يضيف رد جديد. يرجع ok أو limit (وصل الحد)."""
+        await self._ensure_connection()
+        async with self.pool.acquire() as conn:
+            async with conn.transaction():
+                await conn.execute("SELECT pg_advisory_xact_lock($1)", asset_id)
+                n = await conn.fetchval("SELECT count(*) FROM shop_shortcuts WHERE asset_id = $1", asset_id)
+                if n >= limit:
+                    return "limit"
+                await conn.execute(
+                    "INSERT INTO shop_shortcuts (guild_id, asset_id, trigger_text, trigger_reply, created_at) "
+                    "VALUES ($1, $2, $3, $4, $5)", guild_id, asset_id, trigger, reply_text, time.time())
         self._trigger_cache.pop(guild_id, None)
         return "ok"
 
     async def update_asset_shortcut(self, guild_id: int, asset_id: int, sc_id: int, trigger: str, reply_text: str):
-        """يعدل اختصار. يرجع \"ok\" أو \"dup\" أو \"missing\"."""
+        """يعدل نص رد. يرجع ok أو missing."""
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
-            try:
-                got = await conn.fetchval(
-                    "UPDATE shop_shortcuts SET trigger_text = $1, trigger_reply = $2 "
-                    "WHERE id = $3 AND guild_id = $4 AND asset_id = $5 RETURNING id",
-                    trigger, reply_text, sc_id, guild_id, asset_id)
-            except asyncpg.UniqueViolationError:
-                return "dup"
+            got = await conn.fetchval(
+                "UPDATE shop_shortcuts SET trigger_reply = $1 WHERE id = $2 AND guild_id = $3 AND asset_id = $4 RETURNING id",
+                reply_text, sc_id, guild_id, asset_id)
         self._trigger_cache.pop(guild_id, None)
         return "ok" if got else "missing"
 
@@ -2124,16 +2142,17 @@ class Database:
                 "SELECT user_id FROM shop_members WHERE guild_id = $1 AND asset_id = $2", guild_id, asset_id)]
 
     async def get_triggers(self, guild_id: int) -> dict:
-        """{اختصار_بحروف_صغيرة: (رد, asset_id, role_id)} مع كاش."""
+        """{كلمة_بحروف_صغيرة: ([الردود], asset_id, role_id)} مع كاش."""
         hit = self._trigger_cache.get(guild_id)
         if hit and time.time() - hit[0] < ALIAS_TTL:
             return hit[1]
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             rows = await conn.fetch(
-                "SELECT s.trigger_text, s.trigger_reply, s.asset_id, a.role_id FROM shop_shortcuts s "
-                "JOIN shop_assets a ON a.id = s.asset_id WHERE s.guild_id = $1", guild_id)
-        out = {r['trigger_text'].lower(): (r['trigger_reply'], r['asset_id'], r['role_id']) for r in rows}
+                "SELECT a.id, a.role_id, a.trigger_text, array_agg(s.trigger_reply ORDER BY s.id) AS replies "
+                "FROM shop_assets a JOIN shop_shortcuts s ON s.asset_id = a.id "
+                "WHERE a.guild_id = $1 AND COALESCE(a.trigger_text, '') <> '' GROUP BY a.id", guild_id)
+        out = {r['trigger_text'].lower(): (list(r['replies']), r['id'], r['role_id']) for r in rows}
         self._trigger_cache[guild_id] = (time.time(), out)
         return out
 
