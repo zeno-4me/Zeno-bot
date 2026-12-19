@@ -150,6 +150,8 @@ class GiveawayView(discord.ui.View):
         else:
             d["entries"].append(i.user.id)
             text = "✅ دخلت السحب، بالتوفيق!"
+            if getattr(db, "ach_hook", None):
+                await db.ach_hook(i.guild_id, i.user.id, "giveaway_join", 1, i.channel)
         await db.kv_set(i.guild_id, "giveaway", i.message.id, d)
         await reply(i, text, ephemeral=True)
         try:

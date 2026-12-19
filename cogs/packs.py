@@ -120,6 +120,8 @@ class QtyModal(discord.ui.Modal):
             if res.get("status") != "ok":
                 return await interaction.followup.send("❌ نقاطك ما تكفي (تغيّر رصيدك قبل ثواني). جرّب مرة ثانية.", ephemeral=True)
             emb = result_embed(pack, qty, res, interaction.user)
+            if getattr(db, "ach_hook", None):
+                await db.ach_hook(gid, uid, "pack_open", qty, interaction.channel)
         except Exception as e:
             traceback.print_exc()
             return await interaction.followup.send(f"❌ صار خطأ أثناء فتح البكجات: `{type(e).__name__}: {str(e)[:150]}`", ephemeral=True)

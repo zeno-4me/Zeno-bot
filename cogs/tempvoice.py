@@ -174,6 +174,8 @@ class TempVoiceView(discord.ui.View):
                 return await done(i, "👑 صار الروم لك.")
             if i.user.id != data["owner"]:
                 return await done(i, "❌ هذا الخيار لصاحب الروم فقط.")
+            if getattr(db, "ach_hook", None):
+                await db.ach_hook(i.guild_id, i.user.id, "tv_action", 1, None)
             try:
                 await self.act(key, i, room, data)
             except discord.HTTPException:
@@ -305,6 +307,8 @@ class TempVoice(commands.Cog):
                 room = await member.guild.create_voice_channel(
                     f"🔊 {member.display_name}"[:90], category=after.channel.category, overwrites=overwrites)
                 await db.kv_set(gid, "tvroom", room.id, {"owner": member.id, "waiting": 0})
+                if getattr(db, "ach_hook", None):
+                    await db.ach_hook(gid, member.id, "tv_create", 1, None)
                 await member.move_to(room)
                 await send_panel(self.bot, room, member.mention)
             except (discord.HTTPException, OSError) as e:

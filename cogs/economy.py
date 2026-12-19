@@ -17,6 +17,13 @@ except ImportError:
 MAX_CREDITS = 1_000_000_000_000
 
 
+async def ach(gid: int, uid: int, key: str, n: int = 1, channel=None):
+    """يبلغ نظام الإنجازات (لو شغال)."""
+    hook = getattr(db, "ach_hook", None)
+    if hook:
+        await hook(gid, uid, key, n, channel)
+
+
 PROFILE_COOLDOWN = 60
 
 
@@ -67,6 +74,7 @@ class Economy(commands.Cog):
             await reply(interaction, ephemeral=True, **(kw or {"content": "⏳ ارجع لاحقاً."}))
             return
 
+        await ach(interaction.guild_id, interaction.user.id, "daily_claim", 1, interaction.channel)
         kw = await db.auto_kwargs(interaction.guild_id, "daily_ok", user=interaction.user.mention,
                                   name=interaction.user.display_name, server=interaction.guild.name,
                                   amount=f"{reward:,}")
@@ -112,6 +120,8 @@ class Economy(commands.Cog):
             )
             return
 
+        await ach(interaction.guild_id, interaction.user.id, "rep_given", 1, interaction.channel)
+        await ach(interaction.guild_id, member.id, "rep_recv", 1, interaction.channel)
         kw = await db.auto_kwargs(interaction.guild_id, "rep_ok", user=interaction.user.mention,
                                   name=interaction.user.display_name, target=member.mention,
                                   target_name=member.display_name, server=interaction.guild.name)

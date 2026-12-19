@@ -11,6 +11,7 @@
   • الدعوة: المالك أو نوابه يدعون عضو (يقبل أو يرفض). 3 دعوات بأقل من دقيقة = حظر 10 دقائق.
   • الرتبة الجديدة تنشأ ثم ترفع: تحت رتبة المرجع (من /dashboard ← المتجر)، وبدونها تحت رتبة البوت مباشرة.
 """
+import asyncio
 import random
 import time
 from typing import Optional
@@ -122,6 +123,10 @@ async def do_purchase(interaction: discord.Interaction, kind: str) -> str:
         await _refund(gid, uid, price)
         return "❌ أنت تملك واحدة بالفعل. تم استرجاع فلوسك."
 
+    for k in ("shop_buy", f"shop_{kind}"):
+        h = getattr(db, "ach_hook", None)
+        if h:
+            await h(gid, uid, k, 1, interaction.channel)
     db.note(gid, f"🛒 شراء {KIND_AR[kind]} (المتجر)", f"العضو <@{uid}> اشترى {role.mention} بـ {money(price)}", uid)
     extra = "\nعدّل اسمها واختصارك بـ `/role` (أول تعديل مجاني)."
     if kind != "private":
@@ -260,6 +265,7 @@ class JoinRequestView(discord.ui.View):
                 return await edit_reply(interaction, content="❌ العائلة ما عادت موجودة.", embed=None, view=None)
             ids = [fam["owner_id"]] + await db.get_asset_members(gid, fam["id"])
         joined = 0
+        _hook = getattr(db, "ach_hook", None)
         for uid in dict.fromkeys(ids):
             m = guild.get_member(uid)
             if not m or m.bot or uid == clan["owner_id"]:
@@ -269,6 +275,8 @@ class JoinRequestView(discord.ui.View):
             try:
                 await m.add_roles(role, reason="انضمام لكلان")
                 joined += 1
+                if _hook:
+                    await _hook(gid, uid, "group_join", 1, interaction.channel)
             except discord.HTTPException:
                 await db.remove_asset_member(gid, uid, clan["id"])
         who = "عائلة " + self.requester.mention if self.family_id else self.requester.mention
@@ -308,6 +316,10 @@ HELP_TEXT = (
     "• لو طلعت من السيرفر، نوابك يكملون يدعون\n\n"
     "**📨 الأعضاء**\n"
     "الدعوة والطرد من `/role` (الطرد للمالك فقط)، والعضو يطلع بنفسه من `/role`.\n\n"
+    "**🎨 المظهر**\n"
+    "لون من القائمة أو HEX. لو السيرفر فيه بوست: تدرج لونين وهولوغرافي وأيقونة للرتبة. يحسب تعديل، وإزالة الأيقونة مجانية.\n\n"
+    "**↕️ الترتيب**\n"
+    "تحرك رتبك المملوكة فوق وتحت بعض (مجاني).\n\n"
     "**⚔️ الكلان**\n"
     "كلان مستقل عن العائلة (تشتريه بدون ما تحتاج عائلة). العائلة تنضم كاملة لكلان، أو العضو يطلب الانضمام "
     "لحاله، من `/role`، وصاحب الكلان يوافق أو يرفض."
@@ -649,7 +661,7 @@ async def show_role_panel(interaction: discord.Interaction, slot: str, note: Opt
         emb.add_field(name="👥 الأعضاء", value=f"**{len(members)}**", inline=True)
         emb.add_field(name=f"🎖️ النواب ({len(deputies)}/{MAX_DEPUTIES})",
                       value=" ".join(f"<@{d}>" for d in deputies) or "—", inline=True)
-    emb.add_field(name="📖 تلميح", value="✏️ الاسم • ⚡ الاختصار يرد على أصحاب الرتبة بس • 🎖️ النواب يدعون معك.\n"
+    emb.add_field(name="📖 تلميح", value="✏️ الاسم • 🎨 المظهر (لون وأيقونة) • ⚡ الاختصار يرد على أصحاب الرتبة بس • 🎖️ النواب يدعون معك.\n"
                                         "اضغط **تعليمات** للشرح الكامل.", inline=False)
 
     view = _PanelBase(member.id, slot)
@@ -666,6 +678,12 @@ async def show_role_panel(interaction: discord.Interaction, slot: str, note: Opt
     async def open_help(i: discord.Interaction):
         await show_help(i, slot)
 
+    async def open_look(i: discord.Interaction):
+        await show_appearance(i, slot)
+
+    async def open_order(i: discord.Interaction):
+        await show_order(i, slot, back_slot=slot)
+
     def switcher(target):
         async def switch(i: discord.Interaction):
             await show_role_panel(i, target)
@@ -674,9 +692,260 @@ async def show_role_panel(interaction: discord.Interaction, slot: str, note: Opt
     view.add_btn("تعديل الاسم", edit_name, discord.ButtonStyle.primary, row=0, emoji="✏️")
     view.add_btn("الاختصار", open_shortcuts, discord.ButtonStyle.primary, row=0, emoji="⚡")
     view.add_btn("النواب", open_deputies, discord.ButtonStyle.success, row=0, emoji="🎖️", disabled=(slot == "private"))
+    view.add_btn("المظهر", open_look, discord.ButtonStyle.primary, row=0, emoji="🎨")
     view.add_btn("تعليمات", open_help, discord.ButtonStyle.secondary, row=1, emoji="📖")
+    if owned:
+        view.add_btn("ترتيب رتبي", open_order, discord.ButtonStyle.secondary, row=1, emoji="↕️")
     for k in owned:
         view.add_btn(f"لوحة {KIND_AR[k]}", switcher(k), discord.ButtonStyle.secondary, row=1, emoji=KIND_EMOJI[k])
+    await edit_reply(interaction, content=None, embed=emb, view=view)
+
+
+# ═══════════════════════════ مظهر الرتبة وترتيبها ═══════════════════════════
+PRESET_COLORS = {"أحمر": 0xE74C3C, "برتقالي": 0xE67E22, "أصفر": 0xF1C40F, "أخضر": 0x2ECC71, "تركوازي": 0x1ABC9C,
+                 "أزرق": 0x3498DB, "بنفسجي": 0x9B59B6, "وردي": 0xFF69B4, "ذهبي": 0xD4AF37, "فضي": 0xBDC3C7,
+                 "أبيض": 0xFFFFFE, "أسود": 0x010101}
+HOLO = (11127295, 16759788, 16761760)   # ألوان الهولوغرافي في ديسكورد
+
+
+def parse_hex(text: str) -> Optional[int]:
+    t = text.strip().lstrip("#")
+    if len(t) != 6:
+        return None
+    try:
+        value = int(t, 16)
+    except ValueError:
+        return None
+    return value or 1   # 0 = بدون لون
+
+
+def role_features(guild: discord.Guild) -> dict:
+    return {"icons": "ROLE_ICONS" in guild.features, "gradient": "ENHANCED_ROLE_COLORS" in guild.features}
+
+
+async def _patch_colors(client, guild, role, primary: int, secondary=None, tertiary=None):
+    from discord.http import Route
+    body = {"colors": {"primary_color": primary, "secondary_color": secondary, "tertiary_color": tertiary}}
+    await client.http.request(Route("PATCH", "/guilds/{guild_id}/roles/{role_id}", guild_id=guild.id, role_id=role.id),
+                              json=body, reason="تعديل مظهر رتبة المتجر")
+
+
+async def apply_style(interaction: discord.Interaction, slot: str, kind: str, value=None):
+    """يغير مظهر الرتبة (لون، تدرج، هولوغرافي، أيقونة). أول تعديل مجاني. يرجع (نجح؟, رسالة)."""
+    guild, member = interaction.guild, interaction.user
+    gid, uid = guild.id, member.id
+    asset = await db.get_asset(gid, uid, slot)
+    role = guild.get_role(asset["role_id"]) if asset else None
+    if not role:
+        return False, "❌ ما عاد عندك هذي الرتبة."
+    feat = role_features(guild)
+    if kind in ("gradient", "holo") and not feat["gradient"]:
+        return False, "❌ السيرفر ما يدعم التدرج والهولوغرافي (يحتاج بوست)."
+    if kind in ("icon_emoji", "icon_image") and not feat["icons"]:
+        return False, "❌ السيرفر ما يدعم أيقونات الرتب (يحتاج بوست)."
+    free = kind == "icon_clear"
+    cost = 0 if free else await _charge_edit(gid, uid, asset)
+    if cost is None:
+        return False, f"❌ التعديل يكلف **{money(EDIT_COST)}** ورصيدك ما يكفي."
+    try:
+        client = interaction.client
+        if kind == "color":
+            if feat["gradient"]:
+                await _patch_colors(client, guild, role, value)
+            else:
+                await role.edit(color=discord.Color(value), reason="تعديل لون رتبة المتجر")
+        elif kind == "gradient":
+            await _patch_colors(client, guild, role, value[0], value[1])
+        elif kind == "holo":
+            await _patch_colors(client, guild, role, *HOLO)
+        elif kind in ("icon_emoji", "icon_image"):
+            await role.edit(display_icon=value, reason="أيقونة رتبة المتجر")
+        elif kind == "icon_clear":
+            await role.edit(display_icon=None, reason="إزالة أيقونة رتبة المتجر")
+        if not free:
+            await db.bump_asset_edit(gid, asset["id"])
+    except discord.HTTPException as e:
+        if cost:
+            await _refund(gid, uid, cost)
+        return False, f"❌ ديسكورد رفض التعديل{' وتم استرجاع فلوسك' if cost else ''}: `{getattr(e, 'text', e)}`"
+    db.note(gid, "🎨 مظهر رتبة المتجر", f"العضو <@{uid}> عدّل مظهر {KIND_AR[asset['kind']]} ({kind})", uid)
+    return True, ("✅ تم الحذف (مجاني)." if free else _edit_done_msg(cost, "تم تعديل المظهر"))
+
+
+class HexModal(_PanelModal, title="لون مخصص"):
+    def __init__(self, slot: str, gradient: bool, cost: int):
+        super().__init__()
+        self.slot, self.gradient = slot, gradient
+        self.title = f"{'تدرج لونين' if gradient else 'لون مخصص'} — {fmt_cost(cost)}"[:45]
+        self.c1 = discord.ui.TextInput(label="اللون (HEX مثل #ff8800)", max_length=7, min_length=6)
+        self.add_item(self.c1)
+        if gradient:
+            self.c2 = discord.ui.TextInput(label="اللون الثاني (HEX)", max_length=7, min_length=6)
+            self.add_item(self.c2)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        first = parse_hex(self.c1.value)
+        second = parse_hex(self.c2.value) if self.gradient else None
+        if first is None or (self.gradient and second is None):
+            return await reply(interaction, "❌ اللون لازم HEX من 6 خانات مثل `ff8800`.", ephemeral=True)
+        ok, msg = await apply_style(interaction, self.slot, "gradient" if self.gradient else "color",
+                                    (first, second) if self.gradient else first)
+        if not ok:
+            return await reply(interaction, msg, ephemeral=True)
+        await show_appearance(interaction, self.slot, note=msg)
+
+
+class EmojiModal(_PanelModal, title="إيموجي للرتبة"):
+    def __init__(self, slot: str, cost: int):
+        super().__init__()
+        self.slot = slot
+        self.title = f"أيقونة إيموجي — {fmt_cost(cost)}"[:45]
+        self.emoji = discord.ui.TextInput(label="إيموجي عادي (مو مخصص)", max_length=8)
+        self.add_item(self.emoji)
+
+    async def on_submit(self, interaction: discord.Interaction):
+        value = self.emoji.value.strip()
+        if not value or value.isascii():
+            return await reply(interaction, "❌ اكتب إيموجي عادي مثل 🔥 (الإيموجيات المخصصة ما تنفع).", ephemeral=True)
+        ok, msg = await apply_style(interaction, self.slot, "icon_emoji", value)
+        if not ok:
+            return await reply(interaction, msg, ephemeral=True)
+        await show_appearance(interaction, self.slot, note=msg)
+
+
+async def show_appearance(interaction: discord.Interaction, slot: str, note: Optional[str] = None):
+    guild, member = interaction.guild, interaction.user
+    asset = await db.get_asset(guild.id, member.id, slot)
+    role = guild.get_role(asset["role_id"]) if asset else None
+    if not role:
+        return await edit_reply(interaction, content="❌ ما عاد عندك هذي الرتبة.", embed=None, view=None)
+    feat = role_features(guild)
+    cost = 0 if asset["edits_used"] == 0 else EDIT_COST
+    tick = lambda ok, text: f"{'✅' if ok else '🔒'} {text}" + ("" if ok else " — يحتاج السيرفر بوست")
+    emb = discord.Embed(title=f"🎨 مظهر {KIND_AR[asset['kind']]}", color=role.color if role.color.value else discord.Color.blurple(),
+                        description=(note + "\n\n" if note else "") + f"الرتبة: {role.mention}\nاللون الحالي: `#{role.color.value:06x}`")
+    emb.add_field(name="المتاح في هذا السيرفر", inline=False, value="\n".join([
+        "✅ لون عادي",
+        tick(feat["gradient"], "تدرج لونين وهولوغرافي"),
+        tick(feat["icons"], "أيقونة للرتبة (إيموجي أو صورة)")]))
+    emb.add_field(name="💰 تكلفة التعديل القادم", value=fmt_cost(cost), inline=True)
+    emb.set_footer(text="تغيير اللون أو الأيقونة يحسب تعديل مثل الاسم • إزالة الأيقونة مجانية")
+
+    view = _PanelBase(member.id, slot)
+    presets = discord.ui.Select(placeholder="🎨 اختر لون جاهز", row=0, options=[
+        discord.SelectOption(label=n, value=str(v)) for n, v in PRESET_COLORS.items()])
+
+    async def on_preset(i: discord.Interaction):
+        ok, msg = await apply_style(i, slot, "color", int(presets.values[0]))
+        await show_appearance(i, slot, note=msg)
+
+    presets.callback = on_preset
+    view.add_item(presets)
+
+    async def custom(i):
+        await i.response.send_modal(HexModal(slot, False, cost))
+
+    async def gradient(i):
+        await i.response.send_modal(HexModal(slot, True, cost))
+
+    async def holo(i):
+        ok, msg = await apply_style(i, slot, "holo")
+        await show_appearance(i, slot, note=msg)
+
+    async def icon_emoji(i):
+        await i.response.send_modal(EmojiModal(slot, cost))
+
+    async def icon_image(i):
+        if not i.response.is_done():
+            await i.response.defer()
+        await i.followup.send("🖼️ ارسل الصورة هنا في الشات (مرفق، أقل من 256KB). عندك دقيقة.", ephemeral=True)
+        try:
+            msg = await i.client.wait_for("message", timeout=60, check=lambda m: (
+                m.author.id == i.user.id and m.channel.id == i.channel_id and m.attachments))
+        except asyncio.TimeoutError:
+            return await i.followup.send("⌛ انتهى الوقت.", ephemeral=True)
+        att = msg.attachments[0]
+        try:
+            if not (att.content_type or "").startswith("image/") or att.size > 256 * 1024:
+                return await i.followup.send("❌ لازم صورة أقل من 256KB.", ephemeral=True)
+            data = await att.read()
+        finally:
+            try:
+                await msg.delete()
+            except discord.HTTPException:
+                pass
+        ok, note2 = await apply_style(i, slot, "icon_image", data)
+        await show_appearance(i, slot, note=note2)
+
+    async def icon_clear(i):
+        ok, msg = await apply_style(i, slot, "icon_clear")
+        await show_appearance(i, slot, note=msg)
+
+    async def back(i):
+        await show_role_panel(i, slot)
+
+    view.add_btn("لون مخصص", custom, discord.ButtonStyle.primary, row=1, emoji="🖌️")
+    view.add_btn("تدرج لونين", gradient, discord.ButtonStyle.primary, row=1, emoji="🌈", disabled=not feat["gradient"])
+    view.add_btn("هولوغرافي", holo, discord.ButtonStyle.primary, row=1, emoji="✨", disabled=not feat["gradient"])
+    view.add_btn("أيقونة إيموجي", icon_emoji, discord.ButtonStyle.secondary, row=2, emoji="😀", disabled=not feat["icons"])
+    view.add_btn("أيقونة صورة", icon_image, discord.ButtonStyle.secondary, row=2, emoji="🖼️", disabled=not feat["icons"])
+    view.add_btn("إزالة الأيقونة", icon_clear, discord.ButtonStyle.danger, row=2, emoji="🗑️", disabled=not feat["icons"])
+    view.add_btn("رجوع", back, discord.ButtonStyle.secondary, row=3, emoji="⬅️")
+    await edit_reply(interaction, content=None, embed=emb, view=view)
+
+
+async def show_order(interaction: discord.Interaction, slot: Optional[str] = None, note: Optional[str] = None,
+                     back_slot: Optional[str] = None):
+    """ترتيب الرتب المملوكة (رتبة خاصة / عائلة / كلان) بين بعضها."""
+    guild, member = interaction.guild, interaction.user
+    owned = []
+    for k in ("private", "family", "clan"):
+        a = await db.get_asset(guild.id, member.id, k)
+        r = guild.get_role(a["role_id"]) if a else None
+        if r:
+            owned.append((k, r))
+    owned.sort(key=lambda x: x[1].position, reverse=True)   # الأعلى أول
+    view = _PanelBase(member.id, back_slot or "private")
+    if len(owned) < 2:
+        return await edit_reply(interaction, content="❌ لازم تملك رتبتين على الأقل عشان ترتبهم.", embed=None, view=None)
+    slot = slot if slot in dict(owned) else owned[0][0]
+    idx = [k for k, _ in owned].index(slot)
+    emb = discord.Embed(title="↕️ ترتيب رتبي", color=discord.Color.blurple(), description=(
+        (note + "\n\n" if note else "") + "الأعلى يظهر فوق الباقي في السيرفر (ولونه هو اللي يتغلّب).\n\n"
+        + "\n".join(f"**{n}.** {KIND_EMOJI[k]} {r.mention}{'  ◀️' if k == slot else ''}" for n, (k, r) in enumerate(owned, 1))))
+    sel = discord.ui.Select(placeholder="اختر الرتبة اللي تبي تحركها", row=0, options=[
+        discord.SelectOption(label=f"{KIND_AR[k]} — {r.name}"[:100], value=k, emoji=KIND_EMOJI[k], default=(k == slot))
+        for k, r in owned])
+
+    async def picked(i):
+        await show_order(i, sel.values[0], back_slot=back_slot)
+
+    async def move(i, step):
+        fresh = [(k, guild.get_role(r.id)) for k, r in owned]
+        a, b = fresh[idx], fresh[idx + step]
+        top = guild.me.top_role
+        if not a[1] or not b[1] or a[1] >= top or b[1] >= top:
+            return await show_order(i, slot, note="❌ رتبة البوت لازم تكون أعلى من رتبك.", back_slot=back_slot)
+        try:
+            await guild.edit_role_positions({a[1]: b[1].position, b[1]: a[1].position}, reason="ترتيب رتب المتجر")
+        except discord.HTTPException as e:
+            return await show_order(i, slot, note=f"❌ ما قدرت أحركها: `{getattr(e, 'text', e)}`", back_slot=back_slot)
+        await show_order(i, slot, note="✅ تم التحريك.", back_slot=back_slot)
+
+    async def up(i):
+        await move(i, -1)
+
+    async def down(i):
+        await move(i, 1)
+
+    async def back(i):
+        await show_role_panel(i, back_slot or slot)
+
+    sel.callback = picked
+    view.add_item(sel)
+    view.add_btn("فوق", up, discord.ButtonStyle.primary, row=1, emoji="⬆️", disabled=(idx == 0))
+    view.add_btn("تحت", down, discord.ButtonStyle.primary, row=1, emoji="⬇️", disabled=(idx == len(owned) - 1))
+    view.add_btn("رجوع", back, discord.ButtonStyle.secondary, row=1, emoji="⬅️")
     await edit_reply(interaction, content=None, embed=emb, view=view)
 
 
@@ -856,6 +1125,10 @@ class Shop(commands.Cog):
             button("لوحة عائلتي", KIND_EMOJI["family"], panel("family"), discord.ButtonStyle.primary)
         if clan:
             button("لوحة كلاني", KIND_EMOJI["clan"], panel("clan"), discord.ButtonStyle.primary)
+        if len([a for a in (priv, fam, clan) if a]) >= 2:
+            async def order(i):
+                await show_order(i)
+            button("ترتيب رتبي", "↕️", order, row=0)
         if invitable:
             button("دعوة عضو", "📨", lambda i: self.pick_then_member(i, invitable, self.do_invite),
                    discord.ButtonStyle.success, row=1)

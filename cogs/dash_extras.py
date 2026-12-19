@@ -372,5 +372,104 @@ def _kind_label(rec) -> str:
     return {"bytes": "✅ صورة", "msg": "✅ ملف مرفوع (يُرسل كرابط)", "link": "✅ رابط"}.get(rec.get("type", "bytes"), "✅ محدد")
 
 
+ANNOUNCE_MODES = {"here": "في نفس الروم (وتنحذف بعد 30 ثانية)", "channel": "في روم محدد",
+                  "dm": "خاص للعضو", "off": "بدون تنبيه"}
+
+
+async def open_achievements(interaction: discord.Interaction, back):
+    import achievements_data as AD
+    guild = interaction.guild
+    c = await db.kv_get(guild.id, "ach", default={})
+    enabled, mode = c.get("enabled", True), c.get("announce", "here")
+    retro = c.get("retro", True)
+    explicit = c.get("channels", {})
+    cog = interaction.client.get_cog("Achievements")
+    auto = cog.detect(guild) if cog else {}
+    lines = []
+    for role, (emoji, label, _) in AD.CHANNEL_ROLES.items():
+        cid = explicit.get(role) or next((k for k, v in auto.items() if v == role), 0)
+        ch = guild.get_channel(cid)
+        lines.append(f"{emoji} {label}: {ch.mention if ch else '—'}" + (" ✏️" if role in explicit else (" 🤖" if ch else "")))
+    ann = guild.get_channel(c.get("announce_channel", 0))
+    emb = discord.Embed(title="🏆 الإنجازات", color=discord.Color.gold(), description=(
+        f"**الحالة:** {onoff(enabled)} • **يحسب نشاط الماضي:** {onoff(retro)}\n"
+        f"**التنبيهات:** {ANNOUNCE_MODES[mode]}" + (f" {ann.mention}" if mode == "channel" and ann else "") + "\n\n"
+        "**ربط الرومات بالمهام** (✏️ يدوي • 🤖 تعرّف تلقائي من الاسم):\n" + "\n".join(lines)))
+    emb.set_footer(text="110 إنجاز • مهام يومية وأسبوعية • /rank و /achievements و /quests")
+    view = NavView()
+
+    async def again(i):
+        await open_achievements(i, back)
+
+    async def toggle(i):
+        await _update(guild.id, "ach", enabled=not enabled)
+        await again(i)
+
+    async def toggle_retro(i):
+        await _update(guild.id, "ach", retro=not retro)
+        await again(i)
+
+    mode_sel = discord.ui.Select(placeholder="🔔 طريقة التنبيه بالإنجاز", row=0, options=[
+        discord.SelectOption(label=v, value=k, default=(k == mode)) for k, v in ANNOUNCE_MODES.items()])
+
+    async def set_mode(i):
+        await _update(guild.id, "ach", announce=mode_sel.values[0])
+        await again(i)
+
+    mode_sel.callback = set_mode
+    view.add_item(mode_sel)
+
+    async def pick_announce(i):
+        v = NavView()
+        sel = discord.ui.ChannelSelect(channel_types=[discord.ChannelType.text], placeholder="روم التنبيهات")
+
+        async def cb(it):
+            await _update(guild.id, "ach", announce="channel", announce_channel=sel.values[0].id)
+            await again(it)
+
+        sel.callback = cb
+        v.add_item(sel)
+        v.add_back(again, row=1)
+        await show(i, emb, v)
+
+    async def pick_role(i):
+        v = NavView()
+        roles = discord.ui.Select(placeholder="اختر نوع الروم", row=0, options=[
+            discord.SelectOption(label=label, value=k, emoji=e) for k, (e, label, _) in AD.CHANNEL_ROLES.items()])
+        chans = discord.ui.ChannelSelect(channel_types=[discord.ChannelType.text], placeholder="ثم اختر الروم", row=1)
+        state = {}
+
+        async def role_cb(it):
+            state["role"] = roles.values[0]
+            if not it.response.is_done():
+                await it.response.defer()
+
+        async def chan_cb(it):
+            if "role" not in state:
+                return await reply(it, "❌ اختر نوع الروم أول.", ephemeral=True)
+            cur = (await db.kv_get(guild.id, "ach", default={})).get("channels", {})
+            cur[state["role"]] = chans.values[0].id
+            await _update(guild.id, "ach", channels=cur)
+            await again(it)
+
+        async def reset(it):
+            await _update(guild.id, "ach", channels={})
+            await again(it)
+
+        roles.callback, chans.callback = role_cb, chan_cb
+        v.add_item(roles)
+        v.add_item(chans)
+        v.add_btn("رجوع للتعرّف التلقائي", reset, discord.ButtonStyle.danger, row=2, emoji="🤖")
+        v.add_back(again, row=2)
+        await show(i, emb, v)
+
+    view.add_btn("تشغيل/إيقاف", toggle, discord.ButtonStyle.success, row=1, emoji="🔘")
+    view.add_btn("يحسب الماضي", toggle_retro, row=1, emoji="⏪")
+    view.add_btn("روم التنبيهات", pick_announce, row=1, emoji="📍")
+    view.add_btn("ربط الرومات", pick_role, discord.ButtonStyle.primary, row=2, emoji="🔗")
+    view.add_back(back, row=3)
+    await show(interaction, emb, view)
+
+
 async def setup(bot):
     """ملف مساعد فقط."""

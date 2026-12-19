@@ -347,6 +347,13 @@ def fmt_time(seconds: float) -> str:
 
 
 # ═══════════════════════════ النتائج والنقاط ═══════════════════════════
+async def ach_hook(gid: int, uid: int, key: str, channel=None, n: int = 1):
+    """يبلغ نظام الإنجازات (لو شغال)."""
+    hook = getattr(db, "ach_hook", None)
+    if hook:
+        await hook(gid, uid, key, n, channel)
+
+
 async def finish(channel: discord.abc.Messageable, session: Session, title: str, wins: Dict[int, int],
                  earned: Dict[int, int], winners: set, fast_users: set = frozenset(),
                  footer_lines: Optional[list] = None, unit: str = "جولة"):
@@ -356,6 +363,9 @@ async def finish(channel: discord.abc.Messageable, session: Session, title: str,
     medals = ["🥇", "🥈", "🥉"]
     for i, uid in enumerate(order):
         pts = POINTS_PLAY + (POINTS_WIN if uid in winners else 0) + (POINTS_FAST if uid in fast_users else 0)
+        await ach_hook(session.guild_id, uid, "game_play", channel)
+        if uid in winners:
+            await ach_hook(session.guild_id, uid, "game_win", channel)
         try:
             await db.add_game_points(session.guild_id, uid, pts)
         except Exception as e:
