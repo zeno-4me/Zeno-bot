@@ -2029,8 +2029,9 @@ class Database:
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE shop_assets SET kind = $1 WHERE id = $2", kind, asset_id)
 
-    async def bump_asset_edit(self, asset_id: int):
-        """يسجل تعديل (يزيد عداد التعديلات المدفوعة/المجانية)."""
+    async def bump_asset_edit(self, *args):
+        """يسجل تعديل (يزيد عداد التعديلات المدفوعة/المجانية). يقبل (asset_id) أو (guild_id, asset_id)."""
+        asset_id = args[-1]
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE shop_assets SET edits_used = edits_used + 1 WHERE id = $1", asset_id)
