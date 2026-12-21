@@ -60,15 +60,20 @@ class AIChat(commands.Cog):
             contents[0]["parts"][0]["text"] = f"[تعليمات النظام]\n{cfg['persona']}\n[نهاية التعليمات]\n\n" + contents[0]["parts"][0]["text"]
         else:
             body["systemInstruction"] = {"parts": [{"text": cfg["persona"]}]}
-        url = API.format(model=cfg["model"])
-        for attempt in range(2):
+        other = next(m for m in MODELS if m != cfg["model"])
+        plan = [(cfg["model"], 0), (cfg["model"], 1.5), (cfg["model"], 3), (other, 0)]   # إعادة محاولة ثم الموديل الثاني
+        data, status = None, 0
+        for model, delay in plan:
+            if delay:
+                await asyncio.sleep(delay)
             try:
                 async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as http:
-                    async with http.post(url, json=body, headers={"x-goog-api-key": key}) as r:
+                    async with http.post(API.format(model=model), json=body, headers={"x-goog-api-key": key}) as r:
                         data = await r.json(content_type=None)
                         status = r.status
             except (aiohttp.ClientError, asyncio.TimeoutError):
-                return None, "network"
+                data, status = None, -1
+                continue
             if status == 200:
                 break
             msg = str((data or {}).get("error", {}).get("message", "")).lower()
@@ -76,14 +81,28 @@ class AIChat(commands.Cog):
                 self.no_system = True          # نعيد المحاولة والتعليمات داخل المحادثة
                 body.pop("systemInstruction", None)
                 contents[0]["parts"][0]["text"] = f"[تعليمات النظام]\n{cfg['persona']}\n[نهاية التعليمات]\n\n" + contents[0]["parts"][0]["text"]
-                continue
+                data, status = await self._retry_once(model, body, key)
+                if status == 200:
+                    break
             if status == 429:
                 return None, "rate"
-            print(f"⚠️ Gemma API {status}: {str(data)[:300]}")
-            return None, f"http{status}"
+            if status not in (500, 502, 503, 504):     # أخطاء ثابتة ما تنفع معها المحاولة
+                print(f"⚠️ Gemma API {status}: {str(data)[:300]}")
+                return None, f"http{status}"
+        if status != 200:
+            print(f"⚠️ Gemma API ما ردّت بعد المحاولات ({status}): {str(data)[:200]}")
+            return None, "busy" if status in (500, 502, 503, 504) else "network"
         parts = ((data.get("candidates") or [{}])[0].get("content") or {}).get("parts") or []
         text = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
         return (text or None), (None if text else "empty")
+
+    async def _retry_once(self, model, body, key):
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as http:
+                async with http.post(API.format(model=model), json=body, headers={"x-goog-api-key": key}) as r:
+                    return await r.json(content_type=None), r.status
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None, -1
 
     # ───────── الرسائل ─────────
     def trim_history(self, key):
@@ -138,6 +157,7 @@ class AIChat(commands.Cog):
             msgs = {"no_key": "⚠️ الذكاء الاصطناعي ما انضبط بعد (مفتاح API ناقص).",
                     "rate": "🚦 وصلنا حد الاستخدام عند Google، جرب بعد دقيقة.",
                     "network": "⚠️ ما قدرت أوصل لـGoogle الحين.",
+                    "busy": "😮‍💨 الموديل مضغوط عند Google الحين، جرب بعد شوي.",
                     "empty": "🤐 ما قدرت أرد على هذا."}
             return await message.reply(msgs.get(err, f"⚠️ صار خطأ ({err})."), mention_author=False)
         hist.append(("user", user_turn[:800], now))
