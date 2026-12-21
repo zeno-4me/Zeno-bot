@@ -1294,9 +1294,16 @@ class Database:
         self._udirty.add((guild_id, user_id))
         await self.flush()   # أمر إداري: يُكتب فوراً
 
+    def boost_mult(self, guild_id: int, kind: str) -> int:
+        """×2 لو فيه بوشن شغال على السيرفر (kind: xp | credits | luck)."""
+        end = getattr(self, "_boosts", {}).get(guild_id, {}).get(kind, 0)
+        return 2 if end > time.time() else 1
+
     async def add_text_xp(self, guild_id: int, user_id: int, xp_amount: int, base: int = 100):
         """يضيف خبرة كتابية بالذاكرة. يرجع (ارتفع اللفل الأساسي؟, اللفل الأساسي الجديد, القديم)."""
         d = await self._load_user(guild_id, user_id)
+        if xp_amount > 0:
+            xp_amount *= self.boost_mult(guild_id, "xp")
         new_text = max(0, d['text_xp'] + xp_amount)
         old_total = d['text_xp'] + d['voice_xp']
         new_total = new_text + d['voice_xp']
@@ -1310,6 +1317,8 @@ class Database:
     async def add_voice_xp(self, guild_id: int, user_id: int, xp_amount: int, time_add: int, base: int = 100):
         """يضيف خبرة صوتية بالذاكرة. يرجع (ارتفع اللفل الأساسي؟, اللفل الأساسي الجديد, القديم)."""
         d = await self._load_user(guild_id, user_id)
+        if xp_amount > 0:
+            xp_amount *= self.boost_mult(guild_id, "xp")
         new_voice = max(0, d['voice_xp'] + xp_amount)
         old_total = d['text_xp'] + d['voice_xp']
         new_total = d['text_xp'] + new_voice
@@ -1494,7 +1503,10 @@ class Database:
             "INSERT INTO economy (guild_id, user_id) VALUES ($1, $2) ON CONFLICT (guild_id, user_id) DO NOTHING",
             guild_id, user_id)
 
-    async def update_credits(self, guild_id: int, user_id: int, amount: int):
+    async def update_credits(self, guild_id: int, user_id: int, amount: int, earn: bool = False):
+        """earn=True للأرباح (جوائز، يومي...) فتتضاعف لو فيه بوشن كريدت. الاسترجاع والتحويل ما يتضاعفون."""
+        if earn and amount > 0:
+            amount *= self.boost_mult(guild_id, "credits")
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await self._ensure_economy_row(conn, guild_id, user_id)
@@ -1555,6 +1567,7 @@ class Database:
 
     async def claim_daily(self, guild_id: int, user_id: int, amount: int, cooldown: int = 86400):
         """استلام يومي ذرّي. يرجع (نجح؟, الثواني المتبقية)."""
+        amount *= self.boost_mult(guild_id, "credits")
         await self._ensure_connection()
         now = time.time()
         async with self.pool.acquire() as conn:
@@ -2029,9 +2042,8 @@ class Database:
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE shop_assets SET kind = $1 WHERE id = $2", kind, asset_id)
 
-    async def bump_asset_edit(self, *args):
-        """يسجل تعديل (يزيد عداد التعديلات المدفوعة/المجانية). يقبل (asset_id) أو (guild_id, asset_id)."""
-        asset_id = args[-1]
+    async def bump_asset_edit(self, asset_id: int):
+        """يسجل تعديل (يزيد عداد التعديلات المدفوعة/المجانية)."""
         await self._ensure_connection()
         async with self.pool.acquire() as conn:
             await conn.execute("UPDATE shop_assets SET edits_used = edits_used + 1 WHERE id = $1", asset_id)
