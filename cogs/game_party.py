@@ -305,7 +305,7 @@ class PartyGames(commands.Cog):
         # الجائزة الكبيرة للناجين
         share = gc.prize_of(session, TF_FINAL) // max(1, len(alive))
         for u in alive:
-            await db.update_credits(session.guild_id, u, share)
+            await db.update_credits(session.guild_id, u, share, earn=True)
             earned[u] += share
         session.settled = True
         await gc.finish(channel, session, "✅❌ نتيجة صح أو خطأ", survived, earned, set(alive), unit="جولة نجاة",
@@ -390,7 +390,7 @@ class PartyGames(commands.Cog):
             if not await db.spend_credits(session.guild_id, winner.id, bid):
                 await view.message.edit(content=f"{view.title_line}\n❌ {winner.mention} رصيده ما يكفي وقت الدفع، الصندوق ألغي.", view=view)
                 continue
-            await db.update_credits(session.guild_id, winner.id, value)
+            await db.update_credits(session.guild_id, winner.id, value, earn=True)
             wins[winner.id] += 1
             net[winner.id] += value - bid
             diff = value - bid

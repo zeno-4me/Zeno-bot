@@ -471,5 +471,84 @@ async def open_achievements(interaction: discord.Interaction, back):
     await show(interaction, emb, view)
 
 
+async def open_ai(interaction: discord.Interaction, back):
+    from cogs import ai_chat as ai
+    guild = interaction.guild
+    c = await db.kv_get(guild.id, "ai", default={})
+    enabled, thinking = c.get("enabled", False), c.get("thinking", False)
+    model = c.get("model") if c.get("model") in ai.MODELS else ai.DEFAULT_MODEL
+    channels = [guild.get_channel(x) for x in c.get("channels", [])]
+    cooldown = c.get("cooldown", 8)
+    emb = discord.Embed(title="🤖 الذكاء الاصطناعي (Gemma 4)", color=discord.Color.from_rgb(66, 133, 244), description=(
+        f"**الحالة:** {onoff(enabled)} • **التفكير العميق:** {onoff(thinking)} (أبطأ وأدق)\n"
+        f"**مفتاح API:** {'✅ موجود' if ai.api_key() else '❌ ناقص — أضف GEMINI_API_KEY في متغيرات الاستضافة'}\n"
+        f"**الموديل:** {ai.MODELS[model]}\n**فاصل الرد لكل عضو:** {cooldown} ثانية\n"
+        f"**الرومات:** {' '.join(ch.mention for ch in channels if ch) or '—'}\n\n"
+        "يرد البوت لما أحد يمنشنه داخل الرومات المحددة. ⚠️ نص رسالة العضو (ومنقولته إن رد على رسالة) يرسل لـGoogle."))
+    view = NavView()
+
+    async def again(i):
+        await open_ai(i, back)
+
+    sel = discord.ui.ChannelSelect(placeholder="📍 اختر الرومات اللي يرد فيها", channel_types=[discord.ChannelType.text],
+                                   min_values=0, max_values=25, row=0, default_values=[ch for ch in channels if ch])
+
+    async def chosen(i):
+        await _update(guild.id, "ai", channels=[x.id for x in sel.values])
+        await again(i)
+
+    sel.callback = chosen
+    view.add_item(sel)
+    msel = discord.ui.Select(placeholder="🧠 الموديل", row=1, options=[
+        discord.SelectOption(label=v, value=k, default=(k == model)) for k, v in ai.MODELS.items()])
+
+    async def set_model(i):
+        await _update(guild.id, "ai", model=msel.values[0])
+        await again(i)
+
+    msel.callback = set_model
+    view.add_item(msel)
+
+    async def toggle(i):
+        if not enabled and not (c.get("channels")):
+            return await reply(i, "❌ حدد رومات أول.", ephemeral=True)
+        await _update(guild.id, "ai", enabled=not enabled)
+        await again(i)
+
+    async def toggle_think(i):
+        await _update(guild.id, "ai", thinking=not thinking)
+        await again(i)
+
+    async def cd(i):
+        await i.response.send_modal(NumbersModal("فاصل الرد", "ai", [("cooldown", "ثواني بين رد ورد لنفس العضو", cooldown)], again))
+
+    async def persona(i):
+        class PersonaModal(ModalBase, title="شخصية البوت"):
+            text = discord.ui.TextInput(label="التعليمات (اتركها فاضية للافتراضية)", style=discord.TextStyle.paragraph,
+                                        required=False, max_length=1500, default=(c.get("persona") or "")[:1500])
+
+            async def on_submit(self, it):
+                await _update(guild.id, "ai", persona=self.text.value.strip())
+                await again(it)
+
+        await i.response.send_modal(PersonaModal())
+
+    async def test(i):
+        if not i.response.is_done():
+            await i.response.defer(ephemeral=True)
+        cog = i.client.get_cog("AIChat")
+        cfg = await cog.cfg(guild.id)
+        answer, err = await cog.ask(cfg, [("user", "[اختبار]: قل مرحبا بجملة وحدة")])
+        await i.followup.send(f"✅ {answer[:500]}" if answer else f"❌ فشل الاتصال: `{err}`", ephemeral=True)
+
+    view.add_btn("تشغيل/إيقاف", toggle, discord.ButtonStyle.success, row=2, emoji="🔘")
+    view.add_btn("تفكير عميق", toggle_think, row=2, emoji="💭")
+    view.add_btn("فاصل الرد", cd, row=2, emoji="⏱️")
+    view.add_btn("الشخصية", persona, row=2, emoji="🎭")
+    view.add_btn("اختبار", test, discord.ButtonStyle.primary, row=3, emoji="🧪")
+    view.add_back(back, row=3)
+    await show(interaction, emb, view)
+
+
 async def setup(bot):
     """ملف مساعد فقط."""

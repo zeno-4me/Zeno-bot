@@ -613,11 +613,6 @@ class Decor(commands.Cog):
             "📦 **البكجات** — ألقاب نادرة بنقاط اللعب"))
         await reply(interaction, embed=emb, view=StoreHub(self.bot), ephemeral=True)
 
-    @app_commands.command(name="inventory", description="مقتنياتك: جهّز أي إطار أو خلفية أو لقب اشتريته مجاناً")
-    @app_commands.guild_only()
-    async def inventory(self, interaction: discord.Interaction):
-        await open_panel(interaction, "inv")
-
 
 async def setup(bot):
     await bot.add_cog(Decor(bot))

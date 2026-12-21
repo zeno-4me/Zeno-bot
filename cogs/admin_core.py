@@ -291,15 +291,9 @@ class TextInteraction:
         return self._last
 
     async def edit_original_response(self, **kw):
+        msg = await self.original_response()
         kw = {k: v for k, v in kw.items() if k not in ("wait",)}
-        if self._last is None:
-            # الأمر سوّى defer() بدون ما يرسل شي (في الرسائل النصية ما فيه رد أصلي نعدّله)، فنرسل الرد كرسالة جديدة
-            att = kw.pop("attachments", None)
-            if att:
-                kw["files"] = list(att)
-            kw.pop("ephemeral", None)
-            return await self._send(kw.pop("content", None), **kw)
-        return await self._last.edit(**kw)
+        return await msg.edit(**kw)
 
     async def delete_original_response(self):
         msg = await self.original_response()

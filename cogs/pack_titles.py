@@ -98,6 +98,17 @@ def roll(pack_key: str, rng=random) -> dict:
     return rng.choice(BY_RARITY[rar])
 
 
+def roll_lucky(pack_key: str, owned: set, rng=random) -> dict:
+    """بوشن الحظ: نسحب مرتين ونفضّل اللقب الجديد (ثم الأندر) = ضعف فرصة الجديد تقريباً."""
+    a, b = roll(pack_key, rng), roll(pack_key, rng)
+    new_a, new_b = item_key(a["n"]) not in owned, item_key(b["n"]) not in owned
+    if new_b and not new_a:
+        return b
+    if new_a and not new_b:
+        return a
+    return b if RARITY_ORDER.index(b["rarity"]) > RARITY_ORDER.index(a["rarity"]) else a
+
+
 def refund(t: dict) -> int:
     return RARITY[t["rarity"]][2]
 

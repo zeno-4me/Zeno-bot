@@ -38,7 +38,9 @@ def main_embed(points: int, note: str = "") -> discord.Embed:
         lines.append(f"{p['emoji']} **{p['name']}** — **{p['price']:,}** نقطة\n└ أعلى ندرة: {pt.RARITY[p['max_rarity']][1]} {pt.RARITY[p['max_rarity']][0]}\n└ {_fmt_odds(p)}")
     lines.append("\n♻️ **اللقب المكرر** يتحول كريدت: " + " • ".join(
         f"{pt.RARITY[r][1]} {pt.RARITY[r][2]:,}$" for r in pt.RARITY_ORDER))
-    lines.append("🎒 جهّز ألقابك من **/inventory** ← الألقاب.")
+    lines.append("🎒 جهّز ألقابك من **/inventory** ← تحرير بطاقاتي ← تحرير البروفايل.")
+    lines.append("🧪 كل بكج فيه فرصة ينزل لك **بوشن** (خبرة / كريدت / حظ ×2 للسيرفر كله): "
+                 "🥉 8% لـ5 دقايق • 🥈 15% لـ15 دقيقة • 🥇 25% لـ30 دقيقة.")
     e.description = "\n".join(lines)
     if note:
         e.set_footer(text=note)
@@ -113,13 +115,24 @@ class QtyModal(discord.ui.Modal):
                     f"❌ نقاطك ما تكفي: تحتاج **{cost:,}** نقطة وعندك **{points:,}**. "
                     f"أقصى عدد تقدر تفتحه: **{points // pack['price']:,}**.", ephemeral=True)
             pulls = []
+            lucky = db.boost_mult(gid, "luck") > 1
+            owned = set(await db.get_user_items(gid, uid)) if lucky else set()
             for _ in range(qty):
-                t = pt.roll(self.pack_key)
+                t = pt.roll_lucky(self.pack_key, owned) if lucky else pt.roll(self.pack_key)
+                owned.add(pt.item_key(t["n"]))
                 pulls.append((pt.item_key(t["n"]), pt.refund(t)))
             res = await db.open_title_packs(gid, uid, cost, pulls)
             if res.get("status") != "ok":
                 return await interaction.followup.send("❌ نقاطك ما تكفي (تغيّر رصيدك قبل ثواني). جرّب مرة ثانية.", ephemeral=True)
             emb = result_embed(pack, qty, res, interaction.user)
+            if lucky:
+                emb.description += "\n🍀 **بوشن الحظ شغال:** ضاعفت فرصة الألقاب الجديدة!"
+            potions = interaction.client.get_cog("Potions")
+            drops = await potions.roll_drops(gid, uid, self.pack_key, qty) if potions else []
+            if drops:
+                from cogs.potions import KINDS, dur_text
+                emb.description += "\n\n🧪 **نزلت لك بوشنات:**\n" + "\n".join(
+                    f"{KINDS[k][0]} {KINDS[k][1]} • {dur_text(s)} ×{n}" for k, s, n in drops) + "\n(فعّلها من /inventory ← البوشنات)"
             if getattr(db, "ach_hook", None):
                 await db.ach_hook(gid, uid, "pack_open", qty, interaction.channel)
         except Exception as e:

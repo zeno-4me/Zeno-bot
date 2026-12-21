@@ -264,7 +264,7 @@ class Achievements(commands.Cog):
 
     async def pay(self, gid, uid, tokens, xp, channel):
         if tokens:
-            await db.update_credits(gid, uid, tokens)
+            await db.update_credits(gid, uid, tokens, earn=True)
         if xp:
             cfg = await db.get_level_cfg(gid)
             leveled, new, old = await db.add_text_xp(gid, uid, xp, cfg["base_xp"])
@@ -557,32 +557,46 @@ class Achievements(commands.Cog):
             self.board[gid] = hit
         return 1 + sum(1 for u, p in hit[1].items() if u != uid and p > mine)
 
-    def showcase(self, gid, uid, n=5):
-        weight = {"s": 4, "x": 5, "h": 3, "m": 2, "e": 1}
-        items = [(weight[i[0]], rec[1], i) for i, rec in self.done.get((gid, uid), {}).items()
-                 if rec[0] == 2 and i in AD.BY_ID]
-        items.sort(reverse=True)
-        return [ra.badge_image(i, 2, False, size=112) for _, _, i in items[:n]]
+    def showcase(self, gid, uid, n=5, chosen=None):
+        """شعارات البطاقة: اللي اختارها العضو (من اللي أكملها)، وإلا أهم إنجازاته تلقائياً."""
+        done = self.done.get((gid, uid), {})
+        picks = [i for i in (chosen or []) if done.get(i, [0])[0] == 2 and i in AD.BY_ID][:n]
+        if not picks:
+            weight = {"s": 4, "x": 5, "h": 3, "m": 2, "e": 1}
+            items = sorted(((weight[i[0]], rec[1], i) for i, rec in done.items() if rec[0] == 2 and i in AD.BY_ID), reverse=True)
+            picks = [i for _, _, i in items[:n]]
+        return [ra.badge_image(i, 2, False, size=112) for i in picks]
 
-    async def build_card(self, guild, member, theme_key):
+    async def rank_cfg(self, gid, uid) -> dict:
+        """إعدادات بطاقة الرانك المحفوظة: theme, bg, accent, badges."""
+        c = await db.kv_get(gid, "rank_cfg", uid, default=None)
+        if c is None:
+            old = await db.kv_get(gid, "ach_theme", uid, default=None)
+            c = {"theme": old} if old else {}
+        return c
+
+    async def build_card(self, guild, member, cfg=None):
         gid, uid = guild.id, member.id
         await self.load(gid, uid)
+        cfg = cfg if cfg is not None else await self.rank_cfg(gid, uid)
+        theme_key = cfg.get("theme") if cfg.get("theme") in ra.THEMES else ra.DEFAULT_THEME
         info = await decor.build_info(self.bot, guild, member, want_banner=False)
         ud = await db.get_user_data(gid, uid)
         pts = self.points_of(gid, uid)
-        done = sum(1 for r in self.done[(gid, uid)].values() if r[0] == 2 and True)
         done = sum(1 for i, r in self.done[(gid, uid)].items() if r[0] == 2 and i in AD.BY_ID)
+        bg = info["eq_bg"]
+        if cfg.get("bg"):
+            owned = await db.get_user_items(gid, uid)
+            if cfg["bg"] in owned:
+                bg = cfg["bg"]
+        accent = tuple(cfg["accent"]) if cfg.get("accent") else info["accent"]
         data = dict(name=info["name"], avatar=info["avatar"], level=info["level"], into=info["into"], need=info["need"],
                     rank_tier=AD.rank_tier(pts), rank_pos=await self.position(gid, uid, pts),
                     voice_hours=ud["voice_time_seconds"] / 3600, messages=info["messages"],
-                    ach_count=done, ach_total=len(AD.ACHIEVEMENTS), bg=info["eq_bg"], accent=info["accent"])
-        shows = self.showcase(gid, uid)
+                    ach_count=done, ach_total=len(AD.ACHIEVEMENTS), bg=bg, accent=accent)
+        shows = self.showcase(gid, uid, chosen=cfg.get("badges"))
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, lambda: ra.render_rank_sync(data, theme_key, shows))
-
-    async def theme_of(self, gid, uid) -> str:
-        t = await db.kv_get(gid, "ach_theme", uid, default=None)
-        return t if t in ra.THEMES else ra.DEFAULT_THEME
 
     @app_commands.command(name="rank", description="بطاقة الرانك: مستواك وإنجازاتك وترتيبك")
     @app_commands.guild_only()
@@ -597,9 +611,8 @@ class Achievements(commands.Cog):
             return await reply(interaction, "❌ البوتات ما عندها رانك.", ephemeral=True)
         if not interaction.response.is_done():
             await interaction.response.defer()
-        theme = await self.theme_of(interaction.guild_id, interaction.user.id)
-        png = await self.build_card(interaction.guild, target, theme)
-        view = RankView(self, interaction.user.id, target, theme)
+        png = await self.build_card(interaction.guild, target, await self.rank_cfg(interaction.guild_id, target.id))
+        view = RankView(self, interaction.user.id, target)
         view.message = await interaction.followup.send(file=discord.File(io.BytesIO(png), filename="rank.png"), view=view, wait=True)
 
     # ═════════════════════ /achievements ═════════════════════
@@ -648,6 +661,33 @@ class Achievements(commands.Cog):
         await edit_reply(interaction, content=None, embed=emb, view=view,
                          attachments=[discord.File(io.BytesIO(png), filename="achievements.png")])
 
+    # ═════════════════════ شرح الإنجازات ═════════════════════
+    async def show_guide(self, interaction, tier, page, edit=False):
+        guild = interaction.guild
+        cfg = await self.cfg(guild.id)
+        explicit = cfg["channels"]
+        items = [a for a in AD.ACHIEVEMENTS if a["tier"] == tier]
+        per = 13
+        pages = max(1, (len(items) + per - 1) // per)
+        page = max(0, min(page, pages - 1))
+        lines = []
+        for a in items[page * per:(page + 1) * per]:
+            hint = ""
+            if "@" in a["key"]:
+                role = a["key"].split("@", 1)[1]
+                cid = explicit.get(role) or next((c for c, r in self.detect(guild).items() if r == role), 0)
+                hint = f" (في <#{cid}>)" if cid else ""
+            extra = " ↔️ شعار عند النصف وشعار عند الاكتمال" if a["two_stage"] else ""
+            lines.append(f"**{a['name']}** — {a['desc']}{hint}\n└ 💰 {money(a['tokens'])} • ✨ {a['xp']} XP{extra}")
+        emb = discord.Embed(title=f"📖 شرح الإنجازات — {AD.TIERS[tier]['ar']} ({page + 1}/{pages})", color=discord.Color.from_rgb(*AD.TIERS[tier]["color"]),
+                            description="\n".join(lines))
+        emb.set_footer(text="🕵️ فيه 5 إنجازات سرية، اكتشفها بنفسك! • الرسائل تُحسب مرة كل 3 ثواني")
+        view = GuideView(self, interaction.user.id, tier, page, pages)
+        if edit:
+            await edit_reply(interaction, embed=emb, view=view)
+        else:
+            await reply(interaction, embed=emb, view=view, ephemeral=True)
+
     # ═════════════════════ /quests ═════════════════════
     @app_commands.command(name="quests", description="مهامك اليومية والأسبوعية وجوائزها")
     @app_commands.guild_only()
@@ -675,31 +715,21 @@ class Achievements(commands.Cog):
 
 
 class RankView(discord.ui.View):
-    def __init__(self, cog, owner_id, target, theme):
+    def __init__(self, cog, owner_id, target):
         super().__init__(timeout=300)
         self.cog, self.owner_id, self.target, self.message = cog, owner_id, target, None
-        sel = discord.ui.Select(placeholder="🎨 غيّر شكل البطاقة", row=0, options=[
-            discord.SelectOption(label=t["name"], value=k, default=(k == theme)) for k, t in ra.THEMES.items()])
 
-        async def picked(i: discord.Interaction):
-            if i.user.id != self.owner_id:
-                return await reply(i, "❌ هذي بطاقة غيرك، افتح /rank لنفسك.", ephemeral=True)
-            if not i.response.is_done():
-                await i.response.defer()
-            await db.kv_set(i.guild_id, "ach_theme", i.user.id, sel.values[0])
-            png = await self.cog.build_card(i.guild, self.target, sel.values[0])
-            for o in sel.options:
-                o.default = o.value == sel.values[0]
-            await i.edit_original_response(attachments=[discord.File(io.BytesIO(png), filename="rank.png")], view=self)
-
-        sel.callback = picked
-        self.add_item(sel)
-
-    @discord.ui.button(label="الإنجازات", emoji="🏆", style=discord.ButtonStyle.primary, row=1)
+    @discord.ui.button(label="الإنجازات", emoji="🏆", style=discord.ButtonStyle.primary)
     async def open_ach(self, interaction: discord.Interaction, button):
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True)
         await self.cog.show_achievements(interaction, self.target, "easy", 0)
+
+    @discord.ui.button(label="تحرير بطاقتي", emoji="🎨", style=discord.ButtonStyle.secondary)
+    async def edit_card(self, interaction: discord.Interaction, button):
+        if interaction.user.id != self.owner_id:
+            return await reply(interaction, "❌ افتح /rank لنفسك عشان تحرر بطاقتك.", ephemeral=True)
+        await interaction.client.get_cog("RankEdit").open(interaction)
 
     async def on_timeout(self):
         if self.message:
@@ -707,6 +737,34 @@ class RankView(discord.ui.View):
                 await self.message.edit(view=None)
             except discord.HTTPException:
                 pass
+
+
+class GuideView(discord.ui.View):
+    def __init__(self, cog, uid, tier, page, pages):
+        super().__init__(timeout=300)
+        self.cog, self.uid, self.tier = cog, uid, tier
+        sel = discord.ui.Select(placeholder="اختر المستوى", row=0, options=[
+            discord.SelectOption(label=AD.TIERS[t]["ar"], value=t, emoji=TIER_EMOJI[t], default=(t == tier))
+            for t in AD.TIER_ORDER if t != "secret"])
+
+        async def picked(i):
+            await self.go(i, sel.values[0], 0)
+
+        sel.callback = picked
+        self.add_item(sel)
+        for label, d, off in (("◀ السابق", -1, page <= 0), ("التالي ▶", 1, page >= pages - 1)):
+            b = discord.ui.Button(label=label, row=1, disabled=off)
+
+            async def step(i, d=d, page=page):
+                await self.go(i, self.tier, page + d)
+
+            b.callback = step
+            self.add_item(b)
+
+    async def go(self, i, tier, page):
+        if i.user.id != self.uid:
+            return await reply(i, "❌ افتح /achievements لنفسك.", ephemeral=True)
+        await self.cog.show_guide(i, tier, page, edit=True)
 
 
 class AchView(discord.ui.View):
@@ -729,6 +787,13 @@ class AchView(discord.ui.View):
 
             b.callback = step
             self.add_item(b)
+        guide = discord.ui.Button(label="شرح الإنجازات", emoji="📖", style=discord.ButtonStyle.success, row=1)
+
+        async def explain(i):
+            await self.cog.show_guide(i, tier if tier != "secret" else "easy", 0)
+
+        guide.callback = explain
+        self.add_item(guide)
 
     async def go(self, i: discord.Interaction, tier, page):
         if i.user.id != self.viewer_id:

@@ -721,7 +721,7 @@ class Games(commands.Cog):
             prize_total = gc.prize_of(session, WORDS_PRIZE)
             share = prize_total // len(winners)
             for u in winners:
-                await db.update_credits(session.guild_id, u, share)
+                await db.update_credits(session.guild_id, u, share, earn=True)
                 earned[u] += share
             session.settled = True
         await gc.finish(channel, session, "⌨️ نتيجة حرب الكلمات", wins, earned, winners, fast_users,

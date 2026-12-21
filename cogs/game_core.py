@@ -318,7 +318,7 @@ async def pay(session: Session, user_id: int, amount: int) -> int:
     """يدفع جائزة (×3 بالفعاليات). يرجع المبلغ الفعلي."""
     amt = prize_of(session, amount)
     if amt > 0:
-        await db.update_credits(session.guild_id, user_id, amt)
+        await db.update_credits(session.guild_id, user_id, amt, earn=True)
     return amt
 
 
