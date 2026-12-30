@@ -287,17 +287,22 @@ class TextInteraction:
 
     async def original_response(self):
         if self._last is None:
-            raise discord.NotFound(None, "no response")
+            raise LookupError("no response sent yet")
         return self._last
 
     async def edit_original_response(self, **kw):
-        msg = await self.original_response()
-        kw = {k: v for k, v in kw.items() if k not in ("wait",)}
-        return await msg.edit(**kw)
+        kw = {k: v for k, v in kw.items() if k != "wait"}
+        if self._last is None:   # defer ثم تعديل بدون رسالة سابقة: نرسل رسالة جديدة
+            files = kw.pop("attachments", None)
+            if files:
+                kw["files"] = files
+            content = kw.pop("content", None)
+            return await self._send(content, **kw)
+        return await self._last.edit(**kw)
 
     async def delete_original_response(self):
-        msg = await self.original_response()
-        await msg.delete()
+        if self._last is not None:
+            await self._last.delete()
 
 
 def _to_id(tok: str, kind: str) -> Optional[int]:

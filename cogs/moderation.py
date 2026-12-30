@@ -4,6 +4,7 @@ from discord.ext import commands
 from typing import Optional
 from datetime import timedelta
 from database import db, reply
+import delete_ctx
 from zutils import parse_duration, format_duration, DURATION_HELP
 try:
     from cogs.protection import apply_mute, clear_mute, punish_for_warnings
@@ -194,6 +195,7 @@ class Moderation(commands.Cog):
     @app_commands.command(name="clear", description="مسح عدد محدد من الرسائل في الروم الحالي")
     async def clear(self, interaction: discord.Interaction, amount: app_commands.Range[int, 1, 1000], member: Optional[discord.Member] = None):
         await interaction.response.defer(ephemeral=True)
+        delete_ctx.mark(interaction.channel.id, f"أمر clear من {interaction.user.mention}", ttl=120)
         try:
             if member:
                 def check(m):

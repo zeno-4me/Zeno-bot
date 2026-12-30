@@ -133,6 +133,11 @@ def build_public_view(panel: dict) -> Optional[discord.ui.View]:
             view.add_item(RoleButton(panel["id"], b["uid"], b, row=i // 5))
     return view if view.children else None
 
+try:
+    from cogs.ticket_access import TicketAddButton, lock_to_claimer
+except ImportError:
+    from ticket_access import TicketAddButton, lock_to_claimer
+
 
 async def get_support_role_ids(guild_id: int, cfg: dict) -> list:
     ids = list(cfg.get("support_role_ids") or [])
@@ -255,6 +260,10 @@ class TicketClaimButton(discord.ui.DynamicItem[discord.ui.Button], template=r"pa
             return await respond(interaction, "❌ التذكرة مستلمة بالفعل.")
         await db.set_ticket_claim(interaction.channel_id, interaction.user.id)
         try:
+            await lock_to_claimer(interaction.channel, ticket, interaction.user)
+        except discord.HTTPException:
+            await respond(interaction, "⚠️ انحسب الاستلام بس ما قدرت أقفل الكتابة (أحتاج Manage Channels/Roles).")
+        try:
             await interaction.message.edit(view=build_ticket_controls(True, True, interaction.user.display_name))
         except Exception:
             pass
@@ -321,6 +330,7 @@ def build_ticket_controls(claim_enabled: bool, claimed: bool = False, claimer: s
     view.add_item(TicketCloseButton())
     if claim_enabled:
         view.add_item(TicketClaimButton(disabled=claimed, label=f"استلمها {claimer}" if claimed else "استلام التذكرة"))
+    view.add_item(TicketAddButton())
     return view
 
 

@@ -4,6 +4,7 @@ import time
 import discord
 from discord.ext import commands
 
+import delete_ctx
 from database import db, build_message, fmt_vars
 from zutils import DEFAULT_BADWORDS, find_badword, has_non_social_link
 
@@ -32,6 +33,7 @@ class Events(commands.Cog):
 
     async def _automod_hit(self, message: discord.Message, settings: dict, key: str, reason: str):
         """يحذف الرسالة + يرسل تنبيه (حسب تخصيص الإدارة) + يسجل بقناة اللوق."""
+        delete_ctx.mark(message.id, f"حماية تلقائية: {reason}")
         try:
             await message.delete()
         except Exception:

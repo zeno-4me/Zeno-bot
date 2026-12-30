@@ -7,6 +7,7 @@
 القواعد العامة (قفل الألعاب، وضع الفعاليات ×3، نقاط اللعب) من game_core.
 """
 import asyncio
+import arabic_dict
 import random
 import time
 import unicodedata
@@ -24,6 +25,9 @@ except ImportError:
 # ═══════════════════════════ الثوابت ═══════════════════════════
 TF_ROUNDS, TF_TIME, TF_ROUND_PRIZE, TF_FINAL = 7, 12, 20, 250
 CHAIN_PRIZE = 200
+QUIZ_ROUNDS, QUIZ_TIME, QUIZ_PRIZE = 5, 20, 200
+WORDS = ("مدرسة مكتبة حديقة طائرة سيارة برتقال تفاحة مستشفى سفينة قلم كتاب نافذة شجرة "
+         "جبل بحر قمر شمس مطار مدينة حاسوب هاتف مفتاح ساعة وردة أسد زرافة فيل").split()
 AUCTION_ITEMS, AUCTION_START_BID, AUCTION_TIME, AUCTION_EXTEND, AUCTION_MAX = 3, 50, 20, 8, 60
 CHAIRS_PRIZES = [400, 150, 75]            # المركز الأول / الثاني / الثالث (×3 بالفعاليات)
 
@@ -53,6 +57,21 @@ SPECS = {
         desc=("الموسيقى شغالة… وفجأة توقف! اضغط كرسي بسرعة. الكراسي أقل من اللاعبين بواحد، "
               "واللي ما يلقى كرسي يطلع. آخر واحد يبقى يفوز."),
         prize=lambda m: f"🥇 {gc.money(CHAIRS_PRIZES[0] * m)} • 🥈 {gc.money(CHAIRS_PRIZES[1] * m)} • 🥉 {gc.money(CHAIRS_PRIZES[2] * m)}"),
+    "math": dict(
+        key="math", ar="حساب", multi=True, title="الحساب السريع", emoji="🧮", fee=40, min=2, max=12, max_event=30,
+        aliases={"math", "حساب", "رياضيات"},
+        desc=f"{QUIZ_ROUNDS} مسائل، أول واحد يكتب الجواب الصحيح ياخذ نقطة. الأكثر نقاطاً يفوز.",
+        prize=lambda m: f"{gc.money(QUIZ_PRIZE * m)} للفائز"),
+    "scramble": dict(
+        key="scramble", ar="رتب", multi=True, title="رتّب الحروف", emoji="🔤", fee=40, min=2, max=12, max_event=30,
+        aliases={"scramble", "رتب", "ترتيب"},
+        desc=f"{QUIZ_ROUNDS} كلمات حروفها ملخبطة، أسرع واحد يرتبها ياخذ نقطة.",
+        prize=lambda m: f"{gc.money(QUIZ_PRIZE * m)} للفائز"),
+    "guess": dict(
+        key="guess", ar="خمن", multi=True, title="خمّن الرقم", emoji="🎯", fee=40, min=2, max=12, max_event=30,
+        aliases={"guess", "خمن", "تخمين"},
+        desc="رقم سري من 1 إلى 100، والبوت يقول لكم أكبر أو أصغر. أول من يصيبه يفوز.",
+        prize=lambda m: f"{gc.money(QUIZ_PRIZE * m)} للفائز"),
 }
 ALIAS_TO_KEY = {a: k for k, sp in SPECS.items() for a in sp["aliases"]}
 
@@ -264,7 +283,12 @@ class ChairsView(discord.ui.View):
 class PartyGames(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
-        self.runners = {"tf": self.run_tf, "chain": self.run_chain, "auction": self.run_auction, "chairs": self.run_chairs}
+        self.runners = {"tf": self.run_tf, "chain": self.run_chain, "auction": self.run_auction, "chairs": self.run_chairs,
+                        "math": self.run_math, "scramble": self.run_scramble, "guess": self.run_guess}
+
+    async def cog_load(self):
+        # نحمّل المعجم بالخلفية من تشغيل البوت، عشان أول لعبة سلسلة ما تتأخر
+        self._preload = asyncio.create_task(arabic_dict.ensure())
 
     # ───────────── ✅❌ صح أو خطأ جماعي ─────────────
     async def run_tf(self, session: gc.Session, channel):
@@ -326,6 +350,8 @@ class PartyGames(commands.Cog):
                 return None
             w = norm_word(m.content)
             ok = " " not in w and valid_word(w) and w[0] == letter and w not in used
+            if ok:
+                ok = await arabic_dict.is_word(m.content)
             try:
                 await m.add_reaction("✅" if ok else "❌")
             except discord.HTTPException:
@@ -334,6 +360,10 @@ class PartyGames(commands.Cog):
                 return w
 
     async def run_chain(self, session: gc.Session, channel):
+        if not await arabic_dict.ensure():
+            await channel.send("❌ المعجم العربي مو محمّل، فما أقدر أبدأ السلسلة. راجع `tools/fetch_arabic_dict.py`.")
+            await gc.refund_entries(session)
+            return
         order = list(session.players)
         random.shuffle(order)
         alive = order[:]
@@ -450,6 +480,72 @@ class PartyGames(commands.Cog):
         session.settled = True
         await gc.finish(channel, session, "🪑 نتيجة الكراسي", rounds, earned, {winner}, unit="جولة نجاة",
                         footer_lines=["🥇🥈🥉 جوائز للأوائل"])
+
+    # ───────────── 🧮 🔤 🎯 ألعاب السرعة ─────────────
+    async def _first(self, session, channel, check, timeout):
+        try:
+            return await self.bot.wait_for("message", timeout=timeout, check=lambda m: (
+                m.channel.id == channel.id and m.author.id in session.players and check(m.content.strip())))
+        except asyncio.TimeoutError:
+            return None
+
+    async def _winners(self, session, channel, points, title):
+        best = max(points.values(), default=0)
+        winners = {u for u, v in points.items() if best and v == best}
+        earned = {}
+        if not winners:
+            await gc.refund_entries(session)
+        for u in winners:
+            earned[u] = await gc.pay(session, u, QUIZ_PRIZE // len(winners))
+        session.settled = True
+        await gc.finish(channel, session, title, points, earned, winners, unit="نقطة", footer_lines=[])
+
+    async def _quiz(self, session, channel, make, title):
+        points = {u: 0 for u in session.players}
+        for n in range(1, QUIZ_ROUNDS + 1):
+            question, answer = make()
+            await channel.send(f"**{n}/{QUIZ_ROUNDS}** {question} ⏳ {QUIZ_TIME} ثانية")
+            m = await self._first(session, channel, lambda t: norm_word(t) == norm_word(answer), QUIZ_TIME)
+            if m:
+                points[m.author.id] += 1
+                await channel.send(f"✅ {m.author.mention} أصاب!", allowed_mentions=discord.AllowedMentions.none())
+            else:
+                await channel.send(f"⌛ الجواب: **{answer}**")
+            await asyncio.sleep(2)
+        await self._winners(session, channel, points, title)
+
+    async def run_math(self, session: gc.Session, channel):
+        def make():
+            a, b, op = random.randint(3, 30), random.randint(2, 12), random.choice("+-×")
+            return f"🧮 `{a} {op} {b}` = ؟", str({"+": a + b, "-": a - b, "×": a * b}[op])
+        await self._quiz(session, channel, make, "🧮 نتيجة الحساب السريع")
+
+    async def run_scramble(self, session: gc.Session, channel):
+        words = random.sample(WORDS, QUIZ_ROUNDS)
+
+        def make():
+            w = words.pop()
+            letters = list(w)
+            while "".join(letters) == w:
+                random.shuffle(letters)
+            return f"🔤 رتّب: **{' '.join(letters)}**", w
+        await self._quiz(session, channel, make, "🔤 نتيجة ترتيب الحروف")
+
+    async def run_guess(self, session: gc.Session, channel):
+        secret, points = random.randint(1, 100), {u: 0 for u in session.players}
+        await channel.send("🎯 اخترت رقم من **1** إلى **100**، ابدأوا التخمين! (دقيقتين)")
+        end = time.monotonic() + 120
+        while time.monotonic() < end:
+            m = await self._first(session, channel, lambda t: t.isdecimal() and len(t) <= 3, end - time.monotonic())
+            if not m:
+                break
+            n = int(m.content.strip())
+            if n == secret:
+                points[m.author.id] = 1
+                break
+            await m.add_reaction("⬆️" if n < secret else "⬇️")
+        await channel.send(f"الرقم كان **{secret}**")
+        await self._winners(session, channel, points, "🎯 نتيجة خمّن الرقم")
 
     # ───────────── الأوامر ─────────────
     @commands.Cog.listener()

@@ -6,6 +6,7 @@ from datetime import timedelta
 import discord
 from discord.ext import commands, tasks
 
+import delete_ctx
 from database import db
 from zutils import format_duration
 try:
@@ -111,6 +112,8 @@ class Protection(commands.Cog):
         batch = [m for _, m in q] if len(q) >= limit else [message]
         q.clear()
         try:
+            for m in batch[-100:]:
+                delete_ctx.mark(m.id, "حماية السبام (تلقائي)")
             await message.channel.delete_messages(batch[-100:])
         except discord.HTTPException:
             pass

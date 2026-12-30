@@ -316,7 +316,7 @@ class Achievements(commands.Cog):
             target = channel
         try:
             if target:
-                await target.send(delete_after=30 if mode == "here" else None, **kw)
+                await target.send(delete_after=30 if (mode == "here" and not quest) else None, **kw)
             else:
                 await member.send(**kw)
         except (discord.HTTPException, AttributeError):

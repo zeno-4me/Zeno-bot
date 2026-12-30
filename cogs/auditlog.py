@@ -6,12 +6,15 @@
   • تتبع البوت: أوامر الإدارة (سلاش ونصي + محاولات الرفض) وتعديلات لوحة التحكم.
 """
 import asyncio
+import collections
+import io
 from datetime import timedelta
 from typing import Optional
 
 import discord
 from discord.ext import commands
 
+import delete_ctx
 from database import db
 
 A = discord.AuditLogAction
@@ -171,6 +174,10 @@ class AuditLog(commands.Cog):
         self._worker = None
         self._building = set()
         self._rebuild_cd = {}
+        self._recent = collections.deque(maxlen=300)   # إدخالات التدقيق الواصلة من البوابة
+        self._seen, self._credit = {}, {}              # عدّاد إدخالات حذف الرسائل
+        self._del_lock = asyncio.Lock()
+        self._del_memo = collections.OrderedDict()
 
     # ───────────────────────── تشغيل/إيقاف ─────────────────────────
     async def cog_load(self):
@@ -188,9 +195,9 @@ class AuditLog(commands.Cog):
 
     async def _run(self):
         while True:
-            gid, key, emb = await self.queue.get()
+            gid, key, emb, files = await self.queue.get()
             try:
-                await self._deliver(gid, key, emb)
+                await self._deliver(gid, key, emb, files)
             except asyncio.CancelledError:
                 raise
             except Exception as e:
@@ -284,14 +291,14 @@ class AuditLog(commands.Cog):
         lg = (await db.get_admin_cfg_ro(guild.id))["log"]
         return bool(lg["enabled"] and lg["channels"] and key not in lg["disabled"])
 
-    async def log(self, guild: discord.Guild, key: str, emb: discord.Embed):
+    async def log(self, guild: discord.Guild, key: str, emb: discord.Embed, files=()):
         if await self.enabled(guild, key):
             try:
-                self.queue.put_nowait((guild.id, key, emb))
+                self.queue.put_nowait((guild.id, key, emb, files))
             except asyncio.QueueFull:
                 pass
 
-    async def _deliver(self, gid: int, key: str, emb: discord.Embed):
+    async def _deliver(self, gid: int, key: str, emb: discord.Embed, files=()):
         guild = self.bot.get_guild(gid)
         if not guild or gid in self._building:
             return
@@ -312,7 +319,12 @@ class AuditLog(commands.Cog):
         try:
             await ch.send(embed=emb)
         except discord.HTTPException:
-            pass
+            return
+        for name, data in files:   # كل ملف لحاله عشان ملف كبير ما يضيّع الباقي
+            try:
+                await ch.send(file=discord.File(io.BytesIO(data), filename=name))
+            except discord.HTTPException:
+                pass
 
     def _is_log_channel(self, guild: discord.Guild, channel_id: int) -> bool:
         acfg = db._admin_cache.get(guild.id)
@@ -322,30 +334,88 @@ class AuditLog(commands.Cog):
         return channel_id in lg["channels"].values()
 
     # ───────────────────────── المنفّذ من سجل التدقيق ─────────────────────────
+    @commands.Cog.listener()
+    async def on_audit_log_entry_create(self, entry: discord.AuditLogEntry):
+        self._recent.appendleft(entry)
+
+    @commands.Cog.listener()
+    async def on_ready(self):
+        for guild in self.bot.guilds:   # نحفظ العدّادات الحالية عشان ما ننسب حذف قديم
+            if not guild.me.guild_permissions.view_audit_log:
+                print(f"⚠️ البوت ما عنده صلاحية View Audit Log في {guild.name}: المنفّذ بيظهر مجهول")
+                continue
+            try:
+                async for e in guild.audit_logs(limit=50, action=A.message_delete):
+                    self._seen[e.id] = getattr(e.extra, "count", 1)
+            except discord.HTTPException:
+                pass
+
+    @staticmethod
+    def _match(e, guild, actions, target_id) -> bool:
+        return (e.guild.id == guild.id and e.action in actions
+                and (discord.utils.utcnow() - e.created_at).total_seconds() <= 30
+                and (target_id is None or getattr(e.target, "id", None) == target_id))
+
     async def actor(self, guild: discord.Guild, actions, target_id: Optional[int] = None, delay: float = 1.2):
-        """يرجع أحدث إدخال من سجل التدقيق الرسمي يطابق الإجراء والهدف (آخر 15 ثانية)، أو None."""
+        """أحدث إدخال تدقيق يطابق الإجراء والهدف (من البوابة أولاً ثم API مع إعادة محاولة)."""
         if not guild.me.guild_permissions.view_audit_log:
             return None
-        await asyncio.sleep(delay)
         actions = set(actions if isinstance(actions, (list, tuple, set)) else [actions])
-        try:
-            async for e in guild.audit_logs(limit=12):
-                if e.action not in actions:
-                    continue
-                if (discord.utils.utcnow() - e.created_at).total_seconds() > 15:
-                    break
-                if target_id is None or getattr(e.target, "id", None) == target_id:
+        for wait in (delay, 2.5):
+            await asyncio.sleep(wait)
+            for e in list(self._recent):
+                if self._match(e, guild, actions, target_id):
                     return e
-        except (discord.Forbidden, discord.HTTPException):
+            try:
+                async for e in guild.audit_logs(limit=20):
+                    if self._match(e, guild, actions, target_id):
+                        return e
+            except (discord.Forbidden, discord.HTTPException):
+                return None
+        return None
+
+    async def delete_entry(self, guild, channel_id: int, message_id: int, author_id: Optional[int]):
+        """منفّذ حذف رسالة واحدة. Discord يجمع الحذف المتكرر في إدخال واحد ويزيد العدّاد فقط."""
+        if message_id not in self._del_memo:
+            self._del_memo[message_id] = asyncio.ensure_future(self._delete_entry(guild, channel_id, author_id))
+            while len(self._del_memo) > 500:
+                self._del_memo.popitem(last=False)
+        return await self._del_memo[message_id]
+
+    async def _delete_entry(self, guild, channel_id, author_id):
+        if not guild.me.guild_permissions.view_audit_log:
             return None
+        for wait in (1.5, 2.5):
+            await asyncio.sleep(wait)
+            async with self._del_lock:
+                try:
+                    async for e in guild.audit_logs(limit=15, action=A.message_delete):
+                        ch = getattr(e.extra, "channel", None)
+                        if not ch or ch.id != channel_id:
+                            continue
+                        if author_id and getattr(e.target, "id", None) != author_id:
+                            continue
+                        count = getattr(e.extra, "count", 1)
+                        fresh = (discord.utils.utcnow() - e.created_at).total_seconds() < 30
+                        prev = self._seen.get(e.id, 0 if fresh else count)
+                        self._seen[e.id] = count
+                        self._credit[e.id] = self._credit.get(e.id, 0) + max(0, count - prev)
+                        if self._credit[e.id] > 0:
+                            self._credit[e.id] -= 1
+                            return e
+                except (discord.Forbidden, discord.HTTPException):
+                    return None
         return None
 
     def who(self, entry) -> str:
-        if entry is None or entry.user is None:
+        if entry is None:
             return "غير معروف"
-        if entry.user.id == self.bot.user.id:
-            return f"🤖 البوت ({entry.user.mention})"
-        return uref(entry.user.id)
+        uid = entry.user.id if entry.user else getattr(entry, "user_id", None)
+        if not uid:
+            return "غير معروف"
+        if uid == self.bot.user.id:
+            return f"🤖 البوت (<@{uid}>)"
+        return uref(uid)
 
     # ───────────────────────── الرسائل ─────────────────────────
     @commands.Cog.listener()
@@ -380,20 +450,23 @@ class AuditLog(commands.Cog):
         msg = payload.cached_message
         if msg is not None and msg.author.id == self.bot.user.id:
             return
-        entry = None
-        if msg is not None:
-            entry = await self.actor(guild, A.message_delete, msg.author.id)
-            if entry is not None and getattr(entry.extra, "channel", None) and entry.extra.channel.id != payload.channel_id:
-                entry = None
+        entry = await self.delete_entry(guild, payload.channel_id, payload.message_id, msg.author.id if msg else None)
+        store = self.bot.get_cog("DeleteNotify")
+        saved = await store.files_for(payload.message_id) if store else []
         files = "\n".join(a.filename for a in msg.attachments) if msg is not None and msg.attachments else None
         desc = (f"**الكاتب:** {uref(msg.author.id)}\n" if msg else "**الكاتب:** غير معروف (الرسالة غير محفوظة)\n") + \
                f"**القناة:** <#{payload.channel_id}>"
         if entry is not None:
             desc += f"\n**حذفها:** {self.who(entry)}"
+            note = delete_ctx.lookup(payload.message_id, payload.channel_id)
+            if note and entry.user and entry.user.id == self.bot.user.id:
+                desc += f"\n**السبب:** {note}"
+        elif msg is not None and guild.me.guild_permissions.view_audit_log:
+            desc += f"\n**حذفها:** الأرجح صاحبها {uref(msg.author.id)} (ما فيه إدخال تدقيق)"
         await self.log(guild, "messages", make(
             "🗑️ حذف رسالة", RED, desc,
             [("المحتوى", msg.content if msg and msg.content else None, False), ("مرفقات", files, False)],
-            f"ID الرسالة: {payload.message_id}"))
+            f"ID الرسالة: {payload.message_id}"), saved)
 
     @commands.Cog.listener()
     async def on_raw_bulk_message_delete(self, payload: discord.RawBulkMessageDeleteEvent):

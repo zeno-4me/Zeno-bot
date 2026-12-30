@@ -1,9 +1,10 @@
 """zc.backup — نسخ واسترجاع السيرفر (لمالك البوت فقط).
   zc.backup <اسم>              حفظ نسخة
   zc.backup list | قائمة
-  zc.backup load <اسم>         استرجاع في السيرفر الحالي (بعد تأكيد)
+  zc.backup load <اسم>         استرجاع، مع قائمة تحدد منها وش ينمسح قبله
+  zc.backup reset <اسم>        يمسح الرومات والرتب ثم يبني من النسخة (بعد تأكيد)
   zc.backup delete <اسم> | حذف
-الاسترجاع ما يحذف رومات ولا رتب: يعدّل الموجود وينشئ الناقص. إعدادات البوت تنستبدل."""
+load ما يحذف إلا اللي تحدده. يعدّل الموجود وينشئ الناقص. reset يمسح أول. إعدادات البوت تنستبدل."""
 import asyncio
 import base64
 import json
@@ -95,6 +96,36 @@ class Restore:
         self.guild, self.data = guild, data
         self.ids = {data["guild"]["id"]: guild.id}
         self.problems = []
+        self.made = {}     # اللي أنشأناه للتو: كاش discord.py ما يتحدث فوراً
+        self.gone = set()  # اللي حذفناه ولسا في الكاش
+
+    def role(self, rid):
+        return None if rid in self.gone else self.made.get(rid) or self.guild.get_role(rid)
+
+    def channel(self, cid):
+        return None if cid in self.gone else self.made.get(cid) or self.guild.get_channel(cid)
+
+    async def wipe(self, kinds=("text", "voice", "category", "roles")):
+        """يحذف الأنواع المحددة فقط. رتب البوتات و@everyone والرتب فوق البوت ما تنلمس."""
+        g, items = self.guild, []
+        for c in list(g.channels):
+            kind = c.type.name
+            kind = "category" if kind == "category" else "voice" if kind in ("voice", "stage_voice") else "text"
+            if kind in kinds:
+                items.append((f"روم {c.name}", c))
+        if "roles" in kinds:
+            top = g.me.top_role
+            items += [(f"رتبة {r.name}", r) for r in g.roles if not (r.is_default() or r.managed or r >= top)]
+        if "emojis" in kinds:
+            items += [(f"إيموجي {x.name}", x) for x in g.emojis if not x.managed]
+        if "stickers" in kinds:
+            items += [(f"ملصق {x.name}", x) for x in g.stickers]
+        for label, item in items:
+            try:
+                await item.delete(reason="zc.backup")
+                self.gone.add(item.id)
+            except discord.HTTPException as e:   # مثل رومات المجتمع الإلزامية
+                self.problems.append(f"حذف {label}: {e.text or e}")
 
     async def attempt(self, label: str, coro):
         try:
@@ -105,7 +136,8 @@ class Restore:
     async def roles(self):
         guild, used = self.guild, set()
         top = guild.me.top_role
-        for r in self.data["roles"]:
+        # من الأعلى للأسفل: كل رتبة جديدة تنزل بالقاع، فيطلع الترتيب صح
+        for r in reversed(self.data["roles"]):
             if r["default"]:
                 self.ids[r["id"]] = guild.id
                 await self.attempt("@everyone", guild.default_role.edit(permissions=discord.Permissions(r["permissions"])))
@@ -115,13 +147,15 @@ class Restore:
                 if found:
                     self.ids[r["id"]] = found.id
                 continue
-            role = guild.get_role(r["id"]) or next(
-                (x for x in guild.roles if x.name == r["name"] and not x.managed
+            role = self.role(r["id"]) or next(
+                (x for x in guild.roles if x.name == r["name"] and not x.managed and x.id not in self.gone
                  and not x.is_default() and x.id not in used), None)
             kw = dict(name=r["name"], color=discord.Color(r["color"]), permissions=discord.Permissions(r["permissions"]),
                       hoist=r["hoist"], mentionable=r["mentionable"])
             if role is None:
                 role = await self.attempt(f"رتبة {r['name']}", guild.create_role(**kw))
+                if role:
+                    self.made[role.id] = role
             elif role < top:
                 await self.attempt(f"رتبة {r['name']}", role.edit(**kw))
             if role:
@@ -129,21 +163,29 @@ class Restore:
                 self.ids[r["id"]] = role.id
                 if r["emoji"] and "ROLE_ICONS" in guild.features:
                     await self.attempt(f"أيقونة {r['name']}", role.edit(display_icon=r["emoji"]))
-        # الترتيب: من الأسفل للأعلى، تحت رتبة البوت
-        positions, pos = {}, 1
-        for r in self.data["roles"]:
-            role = guild.get_role(self.ids.get(r["id"], 0))
-            if role and not role.is_default() and not role.managed and role < top and pos < top.position:
-                positions[role] = pos
-                pos += 1
-        if positions:
-            await self.attempt("ترتيب الرتب", guild.edit_role_positions(positions=positions))
+        await self.order_roles()
+
+    async def order_roles(self):
+        """ترتيب واحد دفعة وحدة، بمواقع محدثة من Discord مو من الكاش."""
+        fresh = await self.attempt("جلب الرتب", self.guild.fetch_roles())
+        if not fresh:
+            return
+        by_id = {r.id: r for r in fresh}
+        mine = [by_id[r.id] for r in self.guild.me.roles if r.id in by_id and r.id != self.guild.id]
+        if not mine:
+            return
+        top = max(mine)
+        order = [by_id.get(self.ids.get(r["id"], 0)) for r in self.data["roles"] if not r["default"]]
+        order = [r for r in order if r and r < top]
+        if order:
+            positions = {role: i for i, role in enumerate(order, 1)}
+            await self.attempt("ترتيب الرتب", self.guild.edit_role_positions(positions=positions))
 
     def overwrites(self, items):
         out = {}
         for o in items:
             if o["type"] == "role":
-                target = self.guild.get_role(self.ids.get(o["id"], 0))
+                target = self.role(self.ids.get(o["id"], 0))
             else:
                 target = self.guild.get_member(o["id"])
             if target:
@@ -153,11 +195,14 @@ class Restore:
 
     async def channels(self):
         guild, used = self.guild, set()
-        for c in self.data["channels"]:   # التصنيفات أول
-            cat = guild.get_channel(self.ids.get(c["category"], 0)) if c["category"] else None
-            old = guild.get_channel(c["id"]) or next(
+        # التصنيفات أول، ثم حسب الترتيب المحفوظ
+        ordered = sorted(self.data["channels"], key=lambda c: (c["type"] != "category", c["position"], c["id"]))
+        for c in ordered:
+            cat = self.channel(self.ids.get(c["category"], 0)) if c["category"] else None
+            old = self.channel(c["id"]) or next(
                 (x for x in guild.channels if x.name == c["name"] and x.type.name == c["type"]
-                 and x.category == cat and x.id not in used), None)
+                 and x.category_id == (cat.id if cat else None)
+                 and x.id not in used and x.id not in self.gone), None)
             kw = dict(name=c["name"], overwrites=self.overwrites(c["overwrites"]))
             kind = c["type"]
             if kind in ("text", "news", "forum"):
@@ -173,6 +218,8 @@ class Restore:
                 channel = old
             else:
                 channel = await self.create(kind, kw, label)
+                if channel:
+                    self.made[channel.id] = channel
             if channel:
                 used.add(channel.id)
                 self.ids[c["id"]] = channel.id
@@ -181,10 +228,11 @@ class Restore:
                     for t in c["tags"]:
                         if t["name"] not in have:
                             await self.attempt(label, channel.create_tag(name=t["name"], moderated=t["moderated"]))
-        for c in self.data["channels"]:
-            channel = guild.get_channel(self.ids.get(c["id"], 0))
-            if channel and channel.position != c["position"]:
-                await self.attempt(f"ترتيب {c['name']}", channel.edit(position=c["position"]))
+        # ترتيب كل الرومات بطلب واحد (تعديلها واحد واحد يزحزح الباقي)
+        payload = [{"id": self.ids[c["id"]], "position": i}
+                   for i, c in enumerate(ordered) if c["id"] in self.ids]
+        if payload:
+            await self.attempt("ترتيب الرومات", guild._state.http.bulk_channel_update(guild.id, payload))
 
     async def create(self, kind, kw, label):
         guild = self.guild
@@ -210,8 +258,8 @@ class Restore:
                   default_notifications=discord.NotificationLevel(g["default_notifications"]),
                   explicit_content_filter=discord.ContentFilter(g["explicit_content_filter"]),
                   afk_timeout=g["afk_timeout"],
-                  afk_channel=self.guild.get_channel(self.ids.get(g["afk_channel"], 0)),
-                  system_channel=self.guild.get_channel(self.ids.get(g["system_channel"], 0)))
+                  afk_channel=self.channel(self.ids.get(g["afk_channel"], 0)),
+                  system_channel=self.channel(self.ids.get(g["system_channel"], 0)))
         if g["icon"]:
             kw["icon"] = base64.b64decode(g["icon"])
         await self.attempt("إعدادات السيرفر", self.guild.edit(**kw))
@@ -275,9 +323,9 @@ class Restore:
 
 
 class ConfirmView(discord.ui.View):
-    def __init__(self, cog, owner_id: int, name: str):
+    def __init__(self, cog, owner_id: int, name: str, reset: bool = False):
         super().__init__(timeout=60)
-        self.cog, self.owner_id, self.name = cog, owner_id, name
+        self.cog, self.owner_id, self.name, self.reset = cog, owner_id, name, reset
 
     async def interaction_check(self, interaction):
         return interaction.user.id == self.owner_id
@@ -288,7 +336,7 @@ class ConfirmView(discord.ui.View):
         if not interaction.response.is_done():
             await interaction.response.defer()
         await interaction.edit_original_response(content="⏳ جاري الاسترجاع، ممكن ياخذ دقايق...", view=None)
-        await self.cog.load(interaction.guild, interaction.user, self.name)
+        await self.cog.load(interaction.guild, interaction.user, self.name, self.reset)
 
     @discord.ui.button(label="إلغاء", style=discord.ButtonStyle.secondary)
     async def no(self, interaction: discord.Interaction, _):
@@ -298,12 +346,45 @@ class ConfirmView(discord.ui.View):
         await interaction.edit_original_response(content="تم الإلغاء.", view=None)
 
 
+WIPE_OPTIONS = [("text", "الرومات الكتابية والمنتديات", "💬"), ("voice", "الرومات الصوتية", "🔊"),
+                ("category", "التصنيفات", "📁"), ("roles", "الرتب", "🎭"),
+                ("emojis", "الإيموجيات", "😀"), ("stickers", "الملصقات", "🏷️")]
+
+
+class WipeView(discord.ui.View):
+    def __init__(self, cog, owner_id: int, name: str):
+        super().__init__(timeout=120)
+        self.cog, self.owner_id, self.name, self.kinds = cog, owner_id, name, []
+
+    async def interaction_check(self, interaction):
+        return interaction.user.id == self.owner_id
+
+    @discord.ui.select(placeholder="حدد اللي تبي تمسحه قبل الاسترجاع (اختياري)", min_values=0, max_values=len(WIPE_OPTIONS),
+                       options=[discord.SelectOption(value=v, label=l, emoji=e) for v, l, e in WIPE_OPTIONS], row=0)
+    async def pick(self, interaction: discord.Interaction, select):
+        self.kinds = list(select.values)
+        await interaction.response.defer()
+
+    @discord.ui.button(label="ابدأ", style=discord.ButtonStyle.danger, row=1)
+    async def yes(self, interaction: discord.Interaction, _):
+        self.stop()
+        await interaction.response.defer()
+        names = "، ".join(l for v, l, _e in WIPE_OPTIONS if v in self.kinds)
+        await interaction.edit_original_response(content=f"⏳ بمسح: {names or 'ولا شي'}، ثم أسترجع `{self.name}`...", view=None)
+        await self.cog.load(interaction.guild, interaction.user, self.name, kinds=self.kinds)
+
+    @discord.ui.button(label="إلغاء", style=discord.ButtonStyle.secondary, row=1)
+    async def no(self, interaction: discord.Interaction, _):
+        self.stop()
+        await interaction.response.edit_message(content="تم الإلغاء.", view=None)
+
+
 class Backup(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.running = set()
 
-    async def load(self, guild, user, name):
+    async def load(self, guild, user, name, reset=False, kinds=()):
         """النتيجة توصل بالخاص، لأن روم الأمر ممكن يتغير."""
         if guild.id in self.running:
             return
@@ -313,6 +394,10 @@ class Backup(commands.Cog):
             safety = f"قبل-الاسترجاع-{int(time.time())}"
             await save(safety, guild)
             job = Restore(guild, json.loads(row["data"]))
+            if reset:   # ما نوصل هنا إلا بعد ما انحفظت نسخة الأمان وانقرت النسخة المطلوبة
+                await job.wipe()
+            elif kinds:
+                await job.wipe(kinds)
             await job.run()
             text = f"✅ تم استرجاع `{name}` في **{guild.name}**.\nحفظت وضعه قبل الاسترجاع باسم `{safety}`."
             if job.problems:
@@ -336,7 +421,7 @@ class Backup(commands.Cog):
             return
         say = lambda text, **kw: message.channel.send(text, allowed_mentions=discord.AllowedMentions.none(), **kw)
         if len(parts) == 1:
-            return await say("`zc.backup <اسم>` • `zc.backup list` • `zc.backup load <اسم>` • `zc.backup delete <اسم>`")
+            return await say("`zc.backup <اسم>` • `zc.backup list` • `zc.backup load <اسم>` • `zc.backup reset <اسم>` • `zc.backup delete <اسم>`")
         action = parts[1].lower()
         arg = parts[2].strip() if len(parts) > 2 else ""
         try:
@@ -351,9 +436,17 @@ class Backup(commands.Cog):
                     return await say("❌ ما لقيت نسخة بهذا الاسم.")
                 if not message.guild.me.guild_permissions.administrator:
                     return await say("❌ أعطني صلاحية **Administrator** وارفع رتبتي فوق باقي الرتب.")
-                return await say(f"⚠️ بسترجع `{arg}` في **{message.guild.name}**: بعدّل الرتب والرومات واسم السيرفر، "
-                                 "وأستبدل إعدادات البوت هنا. ما بحذف رومات ولا رتب.",
-                                 view=ConfirmView(self, message.author.id, arg))
+                return await say(f"⚠️ بسترجع `{arg}` في **{message.guild.name}** (الرتب والرومات واسم السيرفر وإعدادات البوت).\n"
+                                 "حدد من القائمة اللي تبي **ينمسح أول** (نهائي)، أو اضغط **ابدأ** بدون تحديد.",
+                                 view=WipeView(self, message.author.id, arg))
+            if action == "reset":
+                if not await fetch_one(arg):
+                    return await say("❌ ما لقيت نسخة بهذا الاسم.")
+                if not message.guild.me.guild_permissions.administrator:
+                    return await say("❌ أعطني صلاحية **Administrator** وارفع رتبتي فوق باقي الرتب.")
+                return await say(f"🚨 **reset** في **{message.guild.name}**: بحذف **كل الرومات ورسائلها** وكل الرتب "
+                                 f"اللي تحت رتبتي، ثم أبني من `{arg}`.\nالرسائل ما ترجع أبداً، والأعضاء يفقدون رتبهم.",
+                                 view=ConfirmView(self, message.author.id, arg, reset=True))
             if action in ("delete", "حذف"):
                 async with db.pool.acquire() as conn:
                     res = await conn.execute("DELETE FROM zeno_backups WHERE name = $1", arg)
