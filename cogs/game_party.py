@@ -287,9 +287,7 @@ class PartyGames(commands.Cog):
                         "math": self.run_math, "scramble": self.run_scramble, "guess": self.run_guess}
 
     async def cog_load(self):
-        # نحمّل المعجم بالخلفية من تشغيل البوت، عشان أول لعبة سلسلة ما تتأخر
-        self._preload = asyncio.create_task(arabic_dict.ensure())
-
+    
     # ───────────── ✅❌ صح أو خطأ جماعي ─────────────
     async def run_tf(self, session: gc.Session, channel):
         alive = set(session.players)
