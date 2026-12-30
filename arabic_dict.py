@@ -5,7 +5,7 @@ import os
 import urllib.request
 
 DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-BASE = "https://raw.githubusercontent.com/wooorm/dictionaries/main/dictionaries/ar/index"
+BASE = "https://raw.githubusercontent.com/LibreOffice/dictionaries/master/ar/ar"
 _STRIP = {ord(c): None for c in "\u064B\u064C\u064D\u064E\u064F\u0650\u0651\u0652\u0670\u0640"}
 _dict = None
 _lock = asyncio.Lock()
