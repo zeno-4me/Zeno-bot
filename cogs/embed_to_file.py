@@ -46,19 +46,24 @@ class EmbedToFile(commands.Cog):
 
         if not self.enabled:
             return
-        if "http" not in message.content:
+
+        # الرسالة المحولة (Forward) نصها فاضي، والرابط يكون داخل message_snapshots
+        snapshots = getattr(message, "message_snapshots", [])
+        text = " ".join([message.content] + [snap.content for snap in snapshots]).strip()
+        if "http" not in text:
             return
         # تجاهل لو الرسالة هي نفسها أمر البوت
         if message.content.startswith("zc."):
             return
 
         # روابط السوشل ميديا يتكفل فيها linkfix، نتركها عشان ما يتكرر الإرسال
-        if any(match_platform(word) for word in message.content.split()):
+        # (linkfix ما يقرأ الرسائل المحولة، فهذي نتكفل فيها هنا)
+        if not snapshots and any(match_platform(word) for word in text.split()):
             return
 
         # روابط المواقع المباشرة نحملها بدون انتظار الـ Embed
         candidates = [
-            word for word in message.content.split()
+            word for word in text.split()
             if word.startswith(("http://", "https://"))
             and urlparse(word).hostname in DIRECT_HOSTS
         ]
@@ -72,14 +77,17 @@ class EmbedToFile(commands.Cog):
                 except discord.HTTPException as e:
                     print(f"[EmbedToFile] تعذر جلب الرسالة: {e}")
                     return
-                if message.embeds:
+                embeds = list(message.embeds)
+                for snap in getattr(message, "message_snapshots", []):
+                    embeds.extend(snap.embeds)
+                if embeds:
                     break
             else:
                 return
 
             # كل الروابط المرشحة بالترتيب: فيديو ثم صورة ثم صورة مصغرة
             candidates = []
-            for embed in message.embeds:
+            for embed in embeds:
                 for media in (embed.video, embed.image, embed.thumbnail):
                     for url in (media.url, media.proxy_url):
                         if url:
@@ -104,8 +112,10 @@ class EmbedToFile(commands.Cog):
             return
 
         # نحذف الأصلية فقط لو كانت رابط لحاله، عشان ما يضيع كلام العضو
-        content = message.content.strip()
-        if len(content.split()) == 1 and content.startswith("http") and not message.attachments:
+        attachments = list(message.attachments)
+        for snap in snapshots:
+            attachments.extend(snap.attachments)
+        if len(text.split()) == 1 and text.startswith("http") and not attachments:
             try:
                 await message.delete()
             except discord.HTTPException as e:
