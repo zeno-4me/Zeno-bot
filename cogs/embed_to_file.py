@@ -5,6 +5,8 @@ import asyncio
 import io
 from urllib.parse import urlparse
 
+from cogs.linkfix import match_platform
+
 # مواقع تعطي الملف مباشرة حتى لو ديسكورد ما طلّع Embed (أضف غيرها هنا)
 DIRECT_HOSTS = {"d.xeezz.com", "d.fxtwitter.com", "d.fixupx.com", "d.vxtwitter.com"}
 
@@ -15,44 +17,43 @@ class EmbedToFile(commands.Cog):
         # الحالة الافتراضية: مطفي لين تكتب zc.file أول مرة
         self.enabled = False
 
-    @commands.command(name="file")
-    @commands.is_owner()
-    async def toggle_file_converter(self, ctx, state: str = None):
-        """تفعيل أو إيقاف تحويل روابط الـ Embed إلى ملفات (للأونر فقط)."""
-        if state is None:
-            # يبدّل الحالة: لو مطفي يشتغل، ولو شغال يطفي
+    async def toggle(self, message: discord.Message, args: list):
+        """zc.file / zc.file on / zc.file off (للمالك فقط)."""
+        if not args:
             self.enabled = not self.enabled
-        elif state.lower() == "off":
-            self.enabled = False
-        elif state.lower() == "on":
-            self.enabled = True
+        elif args[0] in ("on", "off"):
+            self.enabled = args[0] == "on"
         else:
-            await ctx.send("استخدم: `zc.file` أو `zc.file on` أو `zc.file off`.")
+            await message.channel.send("استخدم: `zc.file` أو `zc.file on` أو `zc.file off`.")
             return
 
         try:
-            await ctx.message.add_reaction("✔️" if self.enabled else "❌")
+            await message.add_reaction("✔️" if self.enabled else "❌")
         except discord.HTTPException as e:
             print(f"[EmbedToFile] فشل إضافة التفاعل: {e}")
 
-        status = "مفعّل" if self.enabled else "مطفي"
-        await ctx.send(f"تم تغيير حالة تحويل الروابط إلى ملفات: **{status}**.")
-
-    @toggle_file_converter.error
-    async def file_error(self, ctx, error):
-        if isinstance(error, commands.NotOwner):
-            await ctx.send("هذا الأمر للأونر فقط.")
-
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
-        if not self.enabled:
-            return
         if message.author.bot or not message.guild:
+            return
+
+        # أمر التشغيل ينقرأ من الرسالة مباشرة مثل باقي أوامر zc. في البوت
+        parts = message.content.lower().split()
+        if parts and parts[0] == "zc.file":
+            if await self.bot.is_owner(message.author):
+                await self.toggle(message, parts[1:])
+            return
+
+        if not self.enabled:
             return
         if "http" not in message.content:
             return
         # تجاهل لو الرسالة هي نفسها أمر البوت
         if message.content.startswith("zc."):
+            return
+
+        # روابط السوشل ميديا يتكفل فيها linkfix، نتركها عشان ما يتكرر الإرسال
+        if any(match_platform(word) for word in message.content.split()):
             return
 
         # روابط المواقع المباشرة نحملها بدون انتظار الـ Embed
