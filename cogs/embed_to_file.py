@@ -3,6 +3,10 @@ from discord.ext import commands
 import aiohttp
 import asyncio
 import io
+from urllib.parse import urlparse
+
+# مواقع تعطي الملف مباشرة حتى لو ديسكورد ما طلّع Embed (أضف غيرها هنا)
+DIRECT_HOSTS = {"d.xeezz.com", "d.fxtwitter.com", "d.fixupx.com", "d.vxtwitter.com"}
 
 
 class EmbedToFile(commands.Cog):
@@ -26,6 +30,11 @@ class EmbedToFile(commands.Cog):
             await ctx.send("استخدم: `zc.file` أو `zc.file on` أو `zc.file off`.")
             return
 
+        try:
+            await ctx.message.add_reaction("✔️" if self.enabled else "❌")
+        except discord.HTTPException as e:
+            print(f"[EmbedToFile] فشل إضافة التفاعل: {e}")
+
         status = "مفعّل" if self.enabled else "مطفي"
         await ctx.send(f"تم تغيير حالة تحويل الروابط إلى ملفات: **{status}**.")
 
@@ -46,29 +55,37 @@ class EmbedToFile(commands.Cog):
         if message.content.startswith("zc."):
             return
 
-        # ننتظر ديسكورد يولّد الـ Embed (نحاول عدة مرات لأنه أحياناً يتأخر)
-        for _ in range(5):
-            await asyncio.sleep(1)
-            try:
-                message = await message.channel.fetch_message(message.id)
-            except discord.HTTPException as e:
-                print(f"[EmbedToFile] تعذر جلب الرسالة: {e}")
-                return
-            if message.embeds:
-                break
-        else:
-            return
-
-        # كل الروابط المرشحة بالترتيب: فيديو ثم صورة ثم صورة مصغرة
-        candidates = []
-        for embed in message.embeds:
-            for media in (embed.video, embed.image, embed.thumbnail):
-                for url in (media.url, media.proxy_url):
-                    if url:
-                        candidates.append(url)
+        # روابط المواقع المباشرة نحملها بدون انتظار الـ Embed
+        candidates = [
+            word for word in message.content.split()
+            if word.startswith(("http://", "https://"))
+            and urlparse(word).hostname in DIRECT_HOSTS
+        ]
 
         if not candidates:
-            return
+            # ننتظر ديسكورد يولّد الـ Embed (نحاول عدة مرات لأنه أحياناً يتأخر)
+            for _ in range(5):
+                await asyncio.sleep(1)
+                try:
+                    message = await message.channel.fetch_message(message.id)
+                except discord.HTTPException as e:
+                    print(f"[EmbedToFile] تعذر جلب الرسالة: {e}")
+                    return
+                if message.embeds:
+                    break
+            else:
+                return
+
+            # كل الروابط المرشحة بالترتيب: فيديو ثم صورة ثم صورة مصغرة
+            candidates = []
+            for embed in message.embeds:
+                for media in (embed.video, embed.image, embed.thumbnail):
+                    for url in (media.url, media.proxy_url):
+                        if url:
+                            candidates.append(url)
+
+            if not candidates:
+                return
 
         raw_data, extension = await self.download(candidates, message.guild.filesize_limit)
         if raw_data is None:
@@ -105,12 +122,15 @@ class EmbedToFile(commands.Cog):
             "video/quicktime": "mov",
         }
         timeout = aiohttp.ClientTimeout(total=30)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
+        # بعض المواقع ما تعطي الملف إلا لو الطلب من ديسكورد
+        headers = {"User-Agent": "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"}
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
             for url in urls:
                 try:
                     async with session.get(url) as resp:
                         extension = types.get(resp.content_type)
                         if resp.status != 200 or extension is None:
+                            print(f"[EmbedToFile] رد غير مناسب: {resp.status} {resp.content_type} {url}")
                             continue
                         is_video = resp.content_type.startswith("video/")
                         if (resp.content_length or 0) > max_size:
