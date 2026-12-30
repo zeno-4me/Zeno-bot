@@ -285,8 +285,6 @@ class PartyGames(commands.Cog):
         self.bot = bot
         self.runners = {"tf": self.run_tf, "chain": self.run_chain, "auction": self.run_auction, "chairs": self.run_chairs,
                         "math": self.run_math, "scramble": self.run_scramble, "guess": self.run_guess}
-
-    async def cog_load(self):
     
     # ───────────── ✅❌ صح أو خطأ جماعي ─────────────
     async def run_tf(self, session: gc.Session, channel):
